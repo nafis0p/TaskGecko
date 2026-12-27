@@ -19,6 +19,39 @@ function toDataUrl(blob) {
   });
 }
 
+// Reads a response while enforcing max even when the server sends no Content-Length or lies
+// about it. Without this, a huge response would be downloaded and buffered before being rejected.
+async function readLimited(resp, max, as) {
+  if (!max || !resp.body || !resp.body.getReader) {
+    var blob = await resp.blob();
+    if (max && blob.size > max) return { tooBig: true };
+    if (as === 'text') return { ok: true, text: await blob.text(), size: blob.size };
+    return { ok: true, data: await toDataUrl(blob), size: blob.size };
+  }
+  var reader = resp.body.getReader();
+  var chunks = [];
+  var total = 0;
+  try {
+    while (true) {
+      var part = await reader.read();
+      if (part.done) break;
+      var chunk = part.value;
+      total += chunk.byteLength;
+      if (total > max) {
+        try { await reader.cancel(); } catch (e) {}
+        return { tooBig: true };
+      }
+      chunks.push(chunk);
+    }
+  } catch (e) {
+    try { await reader.cancel(); } catch (x) {}
+    throw e;
+  }
+  var bodyBlob = new Blob(chunks, { type: resp.headers.get('content-type') || '' });
+  if (as === 'text') return { ok: true, text: await bodyBlob.text(), size: bodyBlob.size };
+  return { ok: true, data: await toDataUrl(bodyBlob), size: bodyBlob.size };
+}
+
 async function load(msg) {
   var timer;
   try {
@@ -27,16 +60,15 @@ async function load(msg) {
     var init = { credentials: msg.credentials || 'include', signal: ctrl.signal, redirect: 'follow' };
     if (msg.method) init.method = msg.method;
     if (msg.headers) init.headers = msg.headers;
-    if (msg.body) init.body = msg.body;
+    if (msg.body != null) init.body = msg.body;
     var resp = await fetch(msg.url, init);
     if (!resp.ok) return { ok: false, error: 'HTTP ' + resp.status };
     var max = msg.max;
     var len = parseInt(resp.headers.get('content-length') || '0', 10);
     if (max && len > max) return { ok: false, error: 'too big' };
-    var blob = await resp.blob();
-    if (max && blob.size > max) return { ok: false, error: 'too big' };
-    if (msg.as === 'text') return { ok: true, text: await blob.text(), size: blob.size };
-    return { ok: true, data: await toDataUrl(blob), size: blob.size };
+    var result = await readLimited(resp, max, msg.as);
+    if (result && result.tooBig) return { ok: false, error: 'too big' };
+    return result;
   } catch (e) {
     return { ok: false, error: String(e && e.message ? e.message : e) };
   } finally {

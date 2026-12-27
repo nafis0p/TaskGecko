@@ -115,6 +115,39 @@ window.__pageUiInit = function (env) {
     return String(el.getAttribute('name') || el.id || el.getAttribute('autocomplete') || inputType(el) || 'text').toLowerCase().slice(0, 60);
   }
 
+  function shadowOf(el) {
+    if (!el) return null;
+    try { return el.openOrClosedShadowRoot || el.shadowRoot || null; } catch (e) { return null; }
+  }
+
+  // document.activeElement is the shadow host when focus is inside a shadow tree, so walk into
+  // the open/closed shadow roots to find the real focused field.
+  function deepActiveElement() {
+    var a = document.activeElement;
+    for (var i = 0; i < 8 && a; i++) {
+      var sr = shadowOf(a);
+      if (!sr) break;
+      var next = sr.activeElement;
+      if (!next || next === a) break;
+      a = next;
+    }
+    return a;
+  }
+
+  // Event targets are retargeted to the shadow host; composedPath keeps the real input.
+  function fieldFromEvent(e) {
+    var path = null;
+    try { path = e.composedPath ? e.composedPath() : null; } catch (err) {}
+    if (path && path.length) {
+      for (var i = 0; i < path.length; i++) {
+        var n = path[i];
+        if (n && n.nodeType === 1 && n.tagName === 'INPUT') return n;
+      }
+    }
+    var t = e.target;
+    return t && t.nodeType === 1 ? t : null;
+  }
+
   // Remembered entries are kept for text fields that do not say autocomplete=off, are not in a
   // login form and do not look like a code, a card or a secret.
   function historyAllowed(el) {
@@ -218,7 +251,10 @@ window.__pageUiInit = function (env) {
     root.appendChild(box);
   }
 
+  var refreshSeq = 0;
+
   function hideBox() {
+    refreshSeq++;
     if (host) host.style.display = 'none';
   }
 
@@ -229,7 +265,7 @@ window.__pageUiInit = function (env) {
       hideBox();
       return;
     }
-    var width = Math.max(r.width, 180);
+    var width = Math.min(Math.max(r.width, 180), Math.max(120, window.innerWidth - 8));
     box.style.width = width + 'px';
     var left = Math.min(Math.max(r.left, 4), Math.max(4, window.innerWidth - width - 4));
     var h = box.getBoundingClientRect().height;
@@ -241,15 +277,29 @@ window.__pageUiInit = function (env) {
 
   function pick(el, text) {
     hideBox();
-    el.focus();
-    el.value = text;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (x) {} }
+    try {
+      var desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+    } catch (e) {
+      try { el.value = text; } catch (x) {}
+    }
+    try {
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+    } catch (e) {
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    remember(el);
   }
 
   async function refresh(el) {
+    var seq = ++refreshSeq;
     var items = await itemsFor(el);
-    if (current !== el || document.activeElement !== el) return;
+    if (seq !== refreshSeq || current !== el || deepActiveElement() !== el) {
+      if (seq === refreshSeq && current === el && deepActiveElement() !== el) hideBox();
+      return;
+    }
     if (!items.length) {
       hideBox();
       return;
@@ -291,8 +341,8 @@ window.__pageUiInit = function (env) {
   }
 
   document.addEventListener('focusin', function (e) {
-    var el = e.target;
-    if (isActing() || !suggestible(el)) {
+    var el = fieldFromEvent(e);
+    if (isActing() || !el || !suggestible(el)) {
       current = null;
       hideBox();
       return;
@@ -302,12 +352,13 @@ window.__pageUiInit = function (env) {
   }, true);
 
   document.addEventListener('input', function (e) {
-    if (e.isTrusted && e.target === current) refresh(current);
+    var el = fieldFromEvent(e);
+    if (e.isTrusted && el && el === current) refresh(current);
   }, true);
 
   document.addEventListener('focusout', function () {
     setTimeout(function () {
-      if (document.activeElement !== current) hideBox();
+      if (deepActiveElement() !== current) hideBox();
     }, 200);
   }, true);
 
@@ -320,7 +371,9 @@ window.__pageUiInit = function (env) {
 
   // What the user typed is remembered when the field is left or the form is sent.
   document.addEventListener('change', function (e) {
-    if (e.isTrusted) remember(e.target);
+    if (!e.isTrusted) return;
+    var el = fieldFromEvent(e);
+    if (el) remember(el);
   }, true);
   document.addEventListener('submit', function (e) {
     if (!e.isTrusted || !e.target || !e.target.querySelectorAll) return;

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Back to top",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Adds a small button when you scroll down a page so one tap takes you back to the top.",
   "browser_specific_settings": {
     "gecko": {

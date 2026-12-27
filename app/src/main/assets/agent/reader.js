@@ -26,32 +26,90 @@ window.__readerInit = function (env) {
     try { port.postMessage({ type: 'readerscroll', top: lastTop }); } catch (e) {}
   }
 
-  function textOf(el) {
-    return clean(el.innerText || el.textContent || '', 200000);
+  var scanTimedOut = false;
+  var lastAvailable = null;
+
+  function textOf(el, fast) {
+    var raw = '';
+    try {
+      raw = fast ? (el.textContent || '') : (el.innerText || el.textContent || '');
+    } catch (e) {
+      try { raw = el.textContent || ''; } catch (x) {}
+    }
+    if (raw.length > 200000) raw = raw.slice(0, 200000);
+    return clean(raw, 200000);
   }
 
-  function linkDensity(el, textLen) {
+  // Length of the text under el without allocating a giant string or forcing layout. It stops at
+  // cap characters and at deadline (if given), so scanning hundreds of candidates stays bounded.
+  function fastLen(el, cap, deadline) {
+    if (!el) return 0;
+    var total = 0;
+    var seen = 0;
+    var stack = [el];
+    try {
+      while (stack.length && total < cap) {
+        if (deadline && (seen & 63) === 0 && Date.now() >= deadline) {
+          scanTimedOut = true;
+          break;
+        }
+        seen++;
+        var n = stack.pop();
+        if (!n) continue;
+        if (n.nodeType === 3) {
+          total += (n.nodeValue || '').length;
+          continue;
+        }
+        if (n.nodeType !== 1 && n.nodeType !== 11) continue;
+        var tag = String(n.tagName || '').toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+        var sr = null;
+        try { sr = n.openOrClosedShadowRoot || n.shadowRoot || null; } catch (e) {}
+        if (sr) stack.push(sr);
+        var kids = n.childNodes || [];
+        for (var i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    } catch (e) {}
+    return Math.min(total, cap);
+  }
+
+  function linkDensity(el, textLen, fast, deadline) {
     if (textLen <= 0) return 0;
-    var links = el.querySelectorAll('a');
+    var links = el.querySelectorAll ? el.querySelectorAll('a') : [];
     var n = 0;
-    for (var i = 0; i < links.length && i < 400; i++) n += (links[i].innerText || '').length;
+    for (var i = 0; i < links.length && i < 400; i++) {
+      if (deadline && (i & 15) === 0 && Date.now() >= deadline) {
+        scanTimedOut = true;
+        break;
+      }
+      n += fast ? fastLen(links[i], textLen, deadline) : (links[i].innerText || links[i].textContent || '').length;
+    }
     return Math.min(1, n / textLen);
   }
 
-  function scoreOf(el, textLen) {
-    var links = linkDensity(el, textLen);
-    var ps = el.querySelectorAll('p').length;
+  function scoreOf(el, textLen, fast, deadline) {
+    var links = linkDensity(el, textLen, fast, deadline);
+    var ps = el.querySelectorAll ? el.querySelectorAll('p').length : 0;
     var score = textLen * (1 - Math.min(0.85, links)) + Math.min(ps, 80) * 90;
     var hay = String(el.className || '') + ' ' + String(el.id || '') + ' ' + String(el.getAttribute('role') || '');
     if (GOOD.test(hay)) score *= 1.35;
     if (BAD.test(hay)) score *= 0.35;
-    var tag = el.tagName.toLowerCase();
+    var tag = String(el.tagName || '').toLowerCase();
     if (tag === 'article') score *= 1.2;
     if (tag === 'main' || el.getAttribute('role') === 'main') score *= 1.1;
     return score;
   }
 
-  function pickCandidate() {
+  // deadline (ms timestamp, optional) keeps the scan from blocking the page's main thread.
+  function pickCandidate(deadline, fast) {
+    scanTimedOut = false;
+    function expired() {
+      if (deadline && Date.now() >= deadline) {
+        scanTimedOut = true;
+        return true;
+      }
+      return false;
+    }
     var preferred = document.querySelectorAll(
       'article, main, [role="main"], [role="article"], [itemprop="articleBody"], ' +
       '.post-content, .entry-content, .article-content, .article-body, .story-body, .content-body, ' +
@@ -59,28 +117,32 @@ window.__readerInit = function (env) {
     );
     var best = null;
     var bestScore = 0;
-    function consider(el) {
+    function consider(el, len) {
       if (!el || el === document.body || el === document.documentElement) return;
-      var text = textOf(el);
-      if (text.length < 160) return;
-      var score = scoreOf(el, text.length);
+      if (len == null) len = fast ? fastLen(el, 200000, deadline) : textOf(el).length;
+      if (len < 160) return;
+      var score = scoreOf(el, len, fast, deadline);
       if (score > bestScore) {
         bestScore = score;
         best = el;
       }
     }
-    for (var i = 0; i < preferred.length; i++) consider(preferred[i]);
+    for (var i = 0; i < preferred.length; i++) {
+      if (expired()) return best;
+      consider(preferred[i]);
+    }
     if (best) return best;
 
     // No obvious article container: try the largest readable section/div, avoiding link lists.
     var all = document.querySelectorAll('article, main, section, div');
-    var limit = Math.min(all.length, 500);
+    var limit = Math.min(all.length, fast ? 350 : 500);
     for (var j = 0; j < limit; j++) {
+      if (expired()) return best;
       var el = all[j];
-      var text = textOf(el);
-      if (text.length < 300 || text.length > 120000) continue;
-      if (linkDensity(el, text.length) > 0.45) continue;
-      consider(el);
+      var len = fast ? fastLen(el, 200000, deadline) : textOf(el).length;
+      if (len < 300 || len > 120000) continue;
+      if (linkDensity(el, len, fast, deadline) > 0.45) continue;
+      consider(el, len);
     }
     return best;
   }
@@ -200,7 +262,8 @@ window.__readerInit = function (env) {
   function enable() {
     if (!isTop) return { ok: false, msg: 'Reader mode only works on the page itself.' };
     if (active && host) return { ok: true, active: true, top: lastTop };
-    var candidate = pickCandidate();
+    // A bounded quick scan keeps tapping Reader mode responsive even on very large pages.
+    var candidate = pickCandidate(Date.now() + 600, true);
     if (!candidate) {
       return { ok: false, msg: 'No readable article found on this page.' };
     }
@@ -289,32 +352,43 @@ window.__readerInit = function (env) {
   }
 
   // Tells the app whether Reader mode can show a clean article here. The app shows the Reader
-  // icon in the address bar only when there is something to read on this page.
+  // icon in the address bar only when there is something to read on this page. The scan is capped
+  // in time and avoids innerText (which forces layout), so checking never stalls the page.
   function isAvailable() {
     if (!isTop) return false;
     if (active) return true;
     try {
-      var candidate = pickCandidate();
-      return !!candidate && textOf(candidate).length >= 120;
+      var candidate = pickCandidate(Date.now() + 70, true);
+      if (!candidate) {
+        if (scanTimedOut && lastAvailable !== null) return lastAvailable;
+        return false;
+      }
+      return textOf(candidate, true).length >= 120;
     } catch (e) {
       return false;
     }
   }
 
-  var lastAvailable = null;
   var lastUrl = '';
   var lastCheck = 0;
-  function reportAvailability(force) {
+  var pendingTimer = 0;
+  var pendingIdle = 0;
+  var pendingForce = false;
+
+  function executeReport() {
+    pendingTimer = 0;
+    pendingIdle = 0;
     if (!isTop) return;
+    var force = pendingForce;
+    pendingForce = false;
     var url = location.href;
-    var urlChanged = url !== lastUrl;
-    if (urlChanged) {
+    if (url !== lastUrl) {
       lastUrl = url;
       lastAvailable = null;
       lastCheck = 0;
     }
     var now = Date.now();
-    if (!force && !urlChanged && now - lastCheck < 1200) return;
+    if (!force && now - lastCheck < 2500) return;
     lastCheck = now;
     var available = isAvailable();
     if (force || available !== lastAvailable) {
@@ -323,6 +397,30 @@ window.__readerInit = function (env) {
         port.postMessage({ type: 'reader_available', available: available });
       } catch (e) {}
     }
+  }
+
+  function reportAvailability(force) {
+    if (!isTop) return;
+    if (force) pendingForce = true;
+    if (pendingTimer || pendingIdle) return;
+    var urlChanged = location.href !== lastUrl;
+    if (!pendingForce && !urlChanged && Date.now() - lastCheck < 2500) return;
+    var delay = (pendingForce || urlChanged) ? 120 : 500;
+    pendingTimer = setTimeout(function () {
+      pendingTimer = 0;
+      // Run the scan when the page is idle; the timeout guarantee means it still runs on busy
+      // pages. A 70 ms time slice keeps the content script responsive to the agent's messages.
+      if (window.requestIdleCallback) {
+        try {
+          pendingIdle = window.requestIdleCallback(function () {
+            pendingIdle = 0;
+            executeReport();
+          }, { timeout: 700 });
+          return;
+        } catch (e) {}
+      }
+      executeReport();
+    }, delay);
   }
 
   // Escape also leaves reader mode, like the on-screen button.

@@ -23,8 +23,13 @@ window.__videoInit = function (env) {
     try { return el.openOrClosedShadowRoot || el.shadowRoot || null; } catch (e) { return null; }
   }
 
-  function collectVideos(root, acc, depth) {
+  var videoScanTimedOut = false;
+  function collectVideos(root, acc, depth, deadline) {
     if (!root || depth > 8 || acc.length >= 120) return;
+    if (deadline && Date.now() >= deadline) {
+      videoScanTimedOut = true;
+      return;
+    }
     try {
       var vids = root.querySelectorAll ? root.querySelectorAll('video') : [];
       for (var i = 0; i < vids.length && acc.length < 120; i++) {
@@ -32,8 +37,13 @@ window.__videoInit = function (env) {
       }
       var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
       for (var j = 0; j < all.length && acc.length < 120; j++) {
+        if (deadline && (j & 63) === 0 && Date.now() >= deadline) {
+          videoScanTimedOut = true;
+          return;
+        }
         var sr = shadowRootOf(all[j]);
-        if (sr) collectVideos(sr, acc, depth + 1);
+        if (sr) collectVideos(sr, acc, depth + 1, deadline);
+        if (videoScanTimedOut) return;
       }
     } catch (e) {}
   }
@@ -49,9 +59,13 @@ window.__videoInit = function (env) {
   function hasVideoElement() {
     try { if (document.querySelector('video')) return true; } catch (e) {}
     var now = Date.now();
-    if (now - lastShadowVideoCheck < 1500) return lastShadowVideo;
+    if (now - lastShadowVideoCheck < 3000) return lastShadowVideo;
     lastShadowVideoCheck = now;
-    lastShadowVideo = collectVideos(document, [], 0).length > 0;
+    videoScanTimedOut = false;
+    var found = [];
+    collectVideos(document, found, 0, now + 60);
+    if (found.length) lastShadowVideo = true;
+    else if (!videoScanTimedOut) lastShadowVideo = false;
     return lastShadowVideo;
   }
 
@@ -126,7 +140,7 @@ window.__videoInit = function (env) {
         var m = /((?:\d+:)?\d+:\d+(?:[.,]\d+)?)\s*-->/.exec(lines[i]);
         if (m) {
           var s = lines.slice(i + 1).join(' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-          if (s) out.push([secs(m[1]), s]);
+          if (s) out.push([secs(m[1]), decodeEntities(s)]);
           break;
         }
       }
@@ -210,7 +224,8 @@ window.__videoInit = function (env) {
     var base = String(track.baseUrl || '');
     if (!base) return [];
     var plain = base.replace(/&fmt=[^&]*/, '');
-    var j = await bg({ op: 'fetch', url: plain + '&fmt=json3', as: 'text', max: 6000000, credentials: 'omit' });
+    var jsonUrl = plain + (plain.indexOf('?') >= 0 ? '&' : '?') + 'fmt=json3';
+    var j = await bg({ op: 'fetch', url: jsonUrl, as: 'text', max: 6000000, credentials: 'omit' });
     var segs = j && j.ok ? parseJson3(j.text) : [];
     if (segs.length) return segs;
     var x = await bg({ op: 'fetch', url: plain, as: 'text', max: 6000000, credentials: 'omit' });
@@ -443,7 +458,9 @@ window.__videoInit = function (env) {
       var tt = tts[k];
       var was = tt.mode;
       if (was === 'disabled') tt.mode = 'hidden';
-      await sleep(700);
+      // Cues may still be loading from the network; wait for them instead of checking once.
+      if (!tt.cues || !tt.cues.length) await sleep(150);
+      for (var w = 0; w < 10 && (!tt.cues || !tt.cues.length); w++) await sleep(150);
       var out = [];
       var cues = tt.cues || [];
       for (var c = 0; c < cues.length; c++) {
@@ -481,10 +498,12 @@ window.__videoInit = function (env) {
     }
     if (!result) {
       // No captions: what the page says is offered instead (the app asks the user).
+      var pageText = '';
+      try { pageText = document.body ? (document.body.innerText || '') : ''; } catch (e) {}
       return {
         ok: false,
         msg: 'This video has no captions that can be read (the page offers no caption track).',
-        fallback: clean(document.title + '. ' + (document.body ? document.body.innerText : ''), 2500)
+        fallback: clean((document.title || '') + '. ' + pageText, 2500)
       };
     }
     if (result.ok && !result.title) result.title = document.title;
@@ -546,7 +565,8 @@ window.__videoInit = function (env) {
     try {
       var rec = {};
       rec[ASK_POS_KEY] = askPos;
-      browser.storage.local.set(rec);
+      var saved = browser.storage.local.set(rec);
+      if (saved && saved.catch) saved.catch(function () {});
     } catch (e) {}
   }
 

@@ -4,8 +4,213 @@
 
   var SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=switch],[role=combobox],[role=option],[contenteditable]:not([contenteditable=false]),[onclick]';
   var MAX = 200;
-  var isTop = window === window.top;
-  var port = browser.runtime.connectNative('browser');
+  var isTop = false;
+  try { isTop = window === window.top; } catch (e) {}
+
+  // The connection to the app. At document_start the page may be loaded before the app has
+  // attached its message delegate, and the port can also drop when the add-on is updated or the
+  // page is restored. A single connectNative() call would then leave the page without a bridge
+  // for its whole lifetime ("browser bridge not connected"). This wrapper reconnects with a short
+  // backoff, keeps messages until it can send them, and announces hello on every connection.
+  function createBridgePort() {
+    var raw = null;
+    var acked = false;
+    var queue = [];
+    var early = [];
+    var listeners = [];
+    var reconnectTimer = 0;
+    var reconnectDelay = 150;
+    var ackTimer = 0;
+
+    function clearAckTimer() {
+      if (ackTimer) {
+        clearTimeout(ackTimer);
+        ackTimer = 0;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      var wait = reconnectDelay;
+      reconnectDelay = Math.min(2000, reconnectDelay * 2);
+      reconnectTimer = setTimeout(function () {
+        reconnectTimer = 0;
+        openPort();
+      }, wait);
+    }
+
+    function dropPort(p) {
+      if (p && p === raw) {
+        raw = null;
+        acked = false;
+        clearAckTimer();
+      }
+      try { if (p && p.disconnect) p.disconnect(); } catch (e) {}
+    }
+
+    function sendRaw(m) {
+      if (!raw || !acked) return false;
+      try {
+        raw.postMessage(m);
+        return true;
+      } catch (e) {
+        var p = raw;
+        dropPort(p);
+        scheduleReconnect();
+        return false;
+      }
+    }
+
+    function enqueue(m) {
+      if (queue.length >= 120) {
+        // Keep the queue bounded on busy pages: drop the oldest queued message.
+        var drop = 0;
+        for (var i = 0; i < queue.length; i++) {
+          if (!queue[i] || queue[i].type !== 'hello') {
+            drop = i;
+            break;
+          }
+        }
+        queue.splice(drop, 1);
+      }
+      queue.push(m);
+    }
+
+    function flushQueue() {
+      if (!raw || !acked) return;
+      var pending = queue;
+      queue = [];
+      for (var i = 0; i < pending.length; i++) {
+        var m = pending[i];
+        if (!m || m.type === 'hello') continue;
+        if (!sendRaw(m)) {
+          // The port failed part way through: keep the rest for the next connection.
+          queue = pending.slice(i).concat(queue);
+          return;
+        }
+      }
+    }
+
+    function deliver(fn, msg) {
+      try { fn(msg); } catch (e) {}
+    }
+
+    function dispatch(msg) {
+      if (!listeners.length) {
+        if (early.length < 50) early.push(msg);
+        return;
+      }
+      for (var i = 0; i < listeners.length; i++) deliver(listeners[i], msg);
+    }
+
+    function openPort() {
+      if (raw) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+      }
+      var p;
+      try {
+        p = browser.runtime.connectNative('browser');
+      } catch (e) {
+        scheduleReconnect();
+        return;
+      }
+      if (!p) {
+        scheduleReconnect();
+        return;
+      }
+      raw = p;
+      acked = false;
+      reconnectDelay = 150;
+      clearAckTimer();
+      try {
+        p.onMessage.addListener(function (msg) {
+          if (raw !== p) return;
+          if (msg && msg.type === 'ack') {
+            acked = true;
+            reconnectDelay = 150;
+            clearAckTimer();
+            flushQueue();
+            return;
+          }
+          dispatch(msg);
+        });
+        p.onDisconnect.addListener(function () {
+          if (raw !== p) return;
+          raw = null;
+          acked = false;
+          clearAckTimer();
+          scheduleReconnect();
+        });
+      } catch (e) {
+        raw = null;
+        acked = false;
+        try { if (p && p.disconnect) p.disconnect(); } catch (x) {}
+        scheduleReconnect();
+        return;
+      }
+
+      // Hello goes first. Nothing else is sent until the app answers hello, because a port made
+      // before the app attached its delegate would silently drop later messages.
+      try {
+        p.postMessage({ type: 'hello', top: isTop, url: location.href });
+      } catch (e) {
+        dropPort(p);
+        scheduleReconnect();
+        return;
+      }
+      ackTimer = setTimeout(function () {
+        ackTimer = 0;
+        if (raw === p && !acked) {
+          dropPort(p);
+          scheduleReconnect();
+        }
+      }, 3000);
+    }
+
+    function postMessage(m) {
+      if (m && m.type === 'hello') {
+        if (!raw) {
+          openPort();
+          return;
+        }
+        // While connecting, the hello sent by openPort is already on its way with the latest URL.
+        if (acked) {
+          if (!sendRaw(m)) openPort();
+        }
+        return;
+      }
+      if (!raw || !acked) {
+        enqueue(m);
+        if (!raw) openPort();
+        return;
+      }
+      if (!sendRaw(m)) enqueue(m);
+    }
+
+    return {
+      postMessage: postMessage,
+      onMessage: {
+        addListener: function (fn) {
+          if (typeof fn !== 'function') return;
+          listeners.push(fn);
+          if (early.length) {
+            var pending = early;
+            early = [];
+            for (var i = 0; i < pending.length; i++) deliver(fn, pending[i]);
+          }
+        },
+      },
+      ensure: function () {
+        if (!raw) openPort();
+      },
+    };
+  }
+
+  var port = createBridgePort();
+  // Connect right away, so the handshake starts while the document is still parsing.
+  try { port.ensure(); } catch (e) {}
   var acting = false; // true while the agent itself is acting (its events are not "user" events)
 
   // ---------------------------------------------------------------- background playback
@@ -113,6 +318,41 @@
     }
   }
 
+  // Text inside closed shadow trees is not part of body.innerText. Pages built from web components
+  // (many modern sites) would otherwise look empty to the agent. Only text that lives inside a
+  // shadow tree is collected, so combining it with body.innerText does not repeat normal text.
+  function shadowText() {
+    var parts = [];
+    var total = 0;
+    var seen = 0;
+    var start = Date.now();
+    if (!document.body) return '';
+    var stack = [{ node: document.body, shadow: false }];
+    while (stack.length && total < 3500 && seen < 2000 && Date.now() - start < 60) {
+      var item = stack.pop();
+      var n = item.node;
+      if (!n) continue;
+      if (n.nodeType === 3) {
+        if (!item.shadow) continue;
+        var s = String(n.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (s) {
+          parts.push(s);
+          total += s.length + 1;
+        }
+        continue;
+      }
+      if (n.nodeType !== 1 && n.nodeType !== 11) continue;
+      var tag = String(n.tagName || '').toUpperCase();
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+      seen++;
+      var kids = n.childNodes || [];
+      for (var i = kids.length - 1; i >= 0; i--) stack.push({ node: kids[i], shadow: item.shadow });
+      var sr = shadowOf(n);
+      if (sr) stack.push({ node: sr, shadow: true });
+    }
+    return clean(parts.join(' '), 3500);
+  }
+
   // prefix is '' for the top frame and 'f1', 'f2', ... for sub-frames, so ids are unique.
   function snapshot(prefix) {
     var acc = [];
@@ -153,10 +393,23 @@
     var out = { url: location.href, elements: items, truncated: truncated };
     if (isTop) {
       var body = document.body;
-      out.title = document.title;
+      out.title = document.title || '';
+      out.readyState = document.readyState || 'complete';
+      out.hasBody = !!body;
       out.scrollY = Math.round(window.scrollY);
       out.scrollMax = Math.max(0, Math.round((document.documentElement ? document.documentElement.scrollHeight : 0) - window.innerHeight));
-      out.text = clean(body ? body.innerText : '', 3500);
+      var bodyText = '';
+      try { bodyText = body ? (body.innerText || '') : ''; } catch (e) {}
+      if (body) {
+        try {
+          var extra = shadowText();
+          if (extra) bodyText = bodyText.trim() ? (bodyText + ' ' + extra) : extra;
+        } catch (e) {}
+        if (!bodyText.trim()) {
+          try { bodyText = body.textContent || ''; } catch (e) {}
+        }
+      }
+      out.text = clean(bodyText, 3500);
     }
     return out;
   }
@@ -199,14 +452,17 @@
     }
 
     if (op === 'fill') {
-      el.focus();
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        el.value = arg;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
+        var fillType = tag === 'INPUT' ? String(el.getAttribute('type') || '').toLowerCase() : '';
+        if (fillType === 'file') return res(false, 'File fields cannot be filled; use the page to choose a file.');
+        // The native setter is used so text fields controlled by React/Vue-like frameworks
+        // actually see the new value.
+        setFieldValue(el, arg);
       } else if (el.isContentEditable) {
+        el.focus();
         el.textContent = arg;
         el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
         return res(false, id + ' is not a text field');
       }
@@ -264,13 +520,15 @@
   }
 
   if (isTop && location.hostname) {
-    browser.storage.local.get(zoomKey).then(function (stored) {
-      var z = stored ? stored[zoomKey] : undefined;
-      if (typeof z === 'number' && z > 0) {
-        applyZoom(z);
-        port.postMessage({ type: 'zoom', value: z });
-      }
-    }, function () {});
+    try {
+      browser.storage.local.get(zoomKey).then(function (stored) {
+        var z = stored ? stored[zoomKey] : undefined;
+        if (typeof z === 'number' && z > 0) {
+          applyZoom(z);
+          port.postMessage({ type: 'zoom', value: z });
+        }
+      }, function () {});
+    } catch (e) {}
     // A page may rewrite the style of the root element; the zoom is put back once it is ready.
     document.addEventListener('DOMContentLoaded', function () {
       if (currentZoom !== 1) applyZoom(currentZoom);
@@ -306,6 +564,38 @@
     return { ok: true, active: false };
   }
 
+  // Videos can live inside closed shadow trees (custom players). The scan is capped so it never
+  // holds up the page for long; plain light-DOM videos are found instantly.
+  function allVideosDeep() {
+    var out = [];
+    function addVideos(root) {
+      if (!root || out.length >= 80) return;
+      var list;
+      try { list = root.querySelectorAll ? root.querySelectorAll('video') : []; } catch (e) { return; }
+      for (var i = 0; i < list.length && out.length < 80; i++) {
+        if (out.indexOf(list[i]) < 0) out.push(list[i]);
+      }
+    }
+    addVideos(document);
+    var start = Date.now();
+    var seen = 0;
+    function walk(root, depth) {
+      if (!root || depth > 6 || out.length >= 80 || seen > 800 || Date.now() - start > 70) return;
+      var els;
+      try { els = root.querySelectorAll ? root.querySelectorAll('*') : []; } catch (e) { return; }
+      for (var i = 0; i < els.length && seen < 800 && Date.now() - start < 70; i++) {
+        seen++;
+        var sr = shadowOf(els[i]);
+        if (sr) {
+          addVideos(sr);
+          walk(sr, depth + 1);
+        }
+      }
+    }
+    walk(document, 0);
+    return out;
+  }
+
   function setPip(on) {
     if (!on) return clearPip();
     if (pipVideo) {
@@ -316,7 +606,7 @@
         title: document.title || ''
       };
     }
-    var vids = document.querySelectorAll('video');
+    var vids = allVideosDeep();
     var best = null;
     var bestScore = 0;
     for (var i = 0; i < vids.length; i++) {
@@ -438,7 +728,10 @@
   }
   function refreshShadowHosts(force) {
     var now = Date.now();
-    if (!force && now - shadowScannedAt < 2500) return;
+    // Hosts reached by events or added nodes are recorded as they appear. The full scan is only
+    // a safety net for forms created without any interaction, so it runs rarely (a page that
+    // changes all the time must not trigger a walk of its whole DOM every few seconds).
+    if (!force && now - shadowScannedAt < 15000) return;
     shadowScannedAt = now;
     var found = [];
     var all = document.querySelectorAll('*');
@@ -843,11 +1136,25 @@
       try { return new URL(u, b || base).href; } catch (e) { return null; }
     }
 
-    async function fetchRes(url, as, max) {
+    async function fetchRes(url, as, max, reserve) {
       await slot();
+      var reserved = 0;
       try {
-        return await browser.runtime.sendMessage({ op: 'fetch', url: url, as: as, max: max });
+        // Reserve the budget slot before the request starts, not after it finishes: hundreds of
+        // image tasks start together, and checking only afterwards would let all of them fetch.
+        if (reserve) {
+          if (budget <= 0) return null;
+          reserved = max || 0;
+          budget -= reserved;
+        }
+        var r = await browser.runtime.sendMessage({ op: 'fetch', url: url, as: as, max: max });
+        if (reserve) {
+          var used = (r && r.ok && r.size) ? Math.min(reserved, r.size) : 0;
+          budget += reserved - used;
+        }
+        return r;
       } catch (e) {
+        if (reserve) budget += reserved;
         return null;
       } finally {
         release();
@@ -861,11 +1168,10 @@
       var key = 'd' + url;
       if (cache.has(key)) return cache.get(key);
       var p = (async function () {
-        if (budget <= 0 || count > 600) { skipped++; return null; }
+        if (count > 600) { skipped++; return null; }
         count++;
-        var r = await fetchRes(url, 'data', max);
+        var r = await fetchRes(url, 'data', max, true);
         if (!r || !r.ok) { skipped++; return null; }
-        budget -= r.size || 0;
         return fixType(r.data, url);
       })();
       cache.set(key, p);
@@ -1108,6 +1414,7 @@
   }
 
   port.onMessage.addListener(function (msg) {
+    if (!msg || msg.type === 'ack') return;
     if (msg.op === 'background_playback') {
       applyBackgroundPlayback(!!msg.enabled);
       return;
@@ -1135,9 +1442,14 @@
       var zv = Number(msg.value);
       if (zv > 0) {
         applyZoom(zv);
-        var rec = {};
-        rec[zoomKey] = zv;
-        if (zv === 1) browser.storage.local.remove(zoomKey); else browser.storage.local.set(rec);
+        try {
+          var rec = {};
+          rec[zoomKey] = zv;
+          var saved;
+          if (zv === 1) saved = browser.storage.local.remove(zoomKey);
+          else saved = browser.storage.local.set(rec);
+          if (saved && saved.catch) saved.catch(function () {});
+        } catch (e) {}
       }
       port.postMessage({ type: 'reply', rid: msg.rid, data: { ok: true, zoom: currentZoom } });
       return;
@@ -1208,6 +1520,7 @@
     port.postMessage({ type: 'page', url: location.href, title: document.title, status: status });
   }
   document.addEventListener('DOMContentLoaded', sendPage);
+  window.addEventListener('pageshow', sendPage);
   window.addEventListener('load', function () {
     sendPage();
     setTimeout(sendPage, 1500);

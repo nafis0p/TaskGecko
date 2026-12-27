@@ -21,10 +21,22 @@
     if (parent && !button.isConnected) parent.appendChild(button);
   }
 
-  function currentY() {
+  // Some sites (and web apps) scroll an inner container instead of the window, so the element
+  // that was last scrolled is remembered and used both to show the button and to scroll back.
+  var activeScroller = null;
+
+  function windowY() {
     return window.scrollY || window.pageYOffset ||
       (document.documentElement && document.documentElement.scrollTop) ||
       (document.body && document.body.scrollTop) || 0;
+  }
+
+  function currentY() {
+    var y = windowY();
+    if (activeScroller && activeScroller.isConnected) {
+      y = Math.max(y, activeScroller.scrollTop || 0);
+    }
+    return y;
   }
 
   var shown = false;
@@ -37,19 +49,52 @@
     }
   }
 
+  function scrollToTop(el) {
+    try {
+      el.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+    } catch (e) {
+      try { el.scrollTo(0, 0); } catch (x) {}
+    }
+  }
+
   button.addEventListener('click', function (event) {
     event.preventDefault();
     event.stopPropagation();
-    try {
-      window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
-    } catch (e) {
-      window.scrollTo(0, 0);
+    if (activeScroller && activeScroller.isConnected && activeScroller.scrollTop > 0) {
+      scrollToTop(activeScroller);
     }
+    scrollToTop(window);
     update();
   }, true);
 
-  window.addEventListener('scroll', update, { capture: true, passive: true });
+  function onScroll(event) {
+    var target = event.target;
+    if (target && target.nodeType === 1 && target !== document.documentElement && target !== document.body) {
+      if ((target.scrollTop || 0) > 0) activeScroller = target;
+    } else if (windowY() <= 0) {
+      activeScroller = null;
+    }
+    update();
+  }
+
+  window.addEventListener('scroll', onScroll, { capture: true, passive: true });
   window.addEventListener('resize', update, { passive: true });
+
+  // Pages that replace their content (or remove their body) need the button put back.
+  var scheduled = false;
+  function queueUpdate() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(function () {
+      scheduled = false;
+      update();
+    }, 150);
+  }
+  if (window.MutationObserver) {
+    new MutationObserver(queueUpdate).observe(document.documentElement, {
+      childList: true, subtree: true,
+    });
+  }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', update, { once: true });
   }

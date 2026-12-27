@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Video speed",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Adds a small button on pages with video to cycle the playback speed: 1x, 1.25x, 1.5x and 2x.",
   "browser_specific_settings": {
     "gecko": {

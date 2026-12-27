@@ -49,6 +49,23 @@ private const val MAX_PDF_CHECK_TRIES = 5
 private const val TRANSLATE_REQUEST_TIMEOUT_MS = 30_000L
 private const val TRANSLATE_BUSY_TIMEOUT_MS = 120_000L
 private const val RESTORE_PAGE_TIMEOUT_MS = 20_000L
+private const val SNAPSHOT_WAIT_MS = 20_000L
+private const val SNAPSHOT_BRIDGE_WAIT_MS = 12_000L
+
+// Pages often show a tiny placeholder ("Loading...", "Please wait"...) while their own scripts
+// fetch the real content. A snapshot of that shell is useless to the agent, so it is retried until
+// the page has actual content (or the wait budget is used up).
+private val LOADING_PAGE_WORD = Regex(
+    "(loading|please wait|just a moment|one moment|redirecting|checking your browser|almost there|" +
+        "starting|preparing|initializing|hold on|working)[\\s.!\\u2026]*",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun looksLikeLoadingPage(text: String): Boolean {
+    val t = text.trim().replace(Regex("\\s+"), " ")
+    if (t.isEmpty() || t.length > 160) return false
+    return LOADING_PAGE_WORD.containsMatchIn(t) && LOADING_PAGE_WORD.replace(t, "").isBlank()
+}
 
 /**
  * Why a page is not shown normally. The kind is "network" (offline or connection failed),
@@ -262,6 +279,9 @@ class BrowserTab internal constructor(
                         f.isTop = m.optBoolean("top")
                         f.url = m.optString("url")
                     }
+                    // The content script reconnects when no ack arrives (for example when the
+                    // port was created before this session's delegate was attached).
+                    runCatching { port.postMessage(JSONObject().put("type", "ack")) }
                     sendAskAiState(port)
                     sendBackgroundPlaybackState(port)
                 }
@@ -1356,6 +1376,21 @@ class BrowserTab internal constructor(
 
     // ---------------------------------------------------------------- agent API
 
+    /** True when the snapshot is only an empty document or a page's loading placeholder. */
+    private fun snapshotLooksUnfinished(data: JSONObject): Boolean {
+        if (!data.optBoolean("hasBody", true)) return true
+        val text = data.optString("text").trim()
+        val title = data.optString("title").trim()
+        val ready = data.optString("readyState", "complete")
+        val elements = data.optJSONArray("elements")?.length() ?: 0
+        // Do not treat every empty page as unfinished: image, canvas and PDF-like pages can have no
+        // text and no interactive elements even when they are fully loaded.
+        if (ready == "loading" && text.length < 80 && elements <= 1) return true
+        if (looksLikeLoadingPage(title) && text.length < 400 && elements <= 4) return true
+        if (looksLikeLoadingPage(text) && elements <= 4) return true
+        return false
+    }
+
     /** Text snapshot of the top page plus up to 6 iframes. */
     suspend fun snapshot(): String {
         if (isHome) {
@@ -1373,36 +1408,76 @@ class BrowserTab internal constructor(
             return "URL: " + err.url + "\nTitle: Error\n<page_text untrusted>\n" + what +
                 " Open another address with navigate.\n</page_text>\nInteractive elements (use these ids):\n"
         }
-        // The content script can miss one call while a page is still starting or while a
-        // navigation is swapping the old page for the new one; the page itself is fine a moment
-        // later, so try again before reporting a failure.
+        // The content script can miss one call while a page is still starting, while a navigation
+        // swaps the old page for the new one, or while the page shows a loading placeholder before
+        // its own scripts render the content. Wait and retry instead of returning an empty shell.
         val started = System.currentTimeMillis()
+        val deadline = started + SNAPSHOT_WAIT_MS
+        val bridgeDeadline = started + SNAPSHOT_BRIDGE_WAIT_MS
         var gotFrame: Frame? = null
         var gotData: JSONObject? = null
         var failure = "ERROR: the page did not respond. Try again."
-        for (attempt in 0 until 3) {
-            if (attempt > 0) delay(300L * attempt)
-            // A navigation in progress: give it a moment to finish and connect its script.
-            while (loading && System.currentTimeMillis() - started < 5000) delay(150)
-            val left = 20_000L - (System.currentTimeMillis() - started)
-            if (left <= 0) break
-            val f = topFrame(minOf(if (attempt == 0) 6000L else 3000L, left))
+        var sawLoading = loading
+        var badReplies = 0
+        while (System.currentTimeMillis() < deadline) {
+            if (loading) {
+                sawLoading = true
+                // A navigation in progress: give the new page a moment to finish and connect its
+                // script (but do not let a forever-spinning load block the snapshot for long).
+                val waitUntil = minOf(deadline, System.currentTimeMillis() + 4000L)
+                while (loading && System.currentTimeMillis() < waitUntil) delay(150)
+                if (System.currentTimeMillis() >= deadline) break
+            }
+            val now = System.currentTimeMillis()
+            val remaining = deadline - now
+            if (remaining <= 0) break
+            val f = topFrame(minOf(2500L, remaining))
             if (f == null) {
-                failure = "ERROR: the page is not ready (browser bridge not connected yet). Wait a moment and call snapshot again."
+                failure = when {
+                    loading -> "ERROR: the page is still loading and its script has not connected yet. Wait a moment and call snapshot again."
+                    sawLoading -> "ERROR: the page finished loading but its script has not connected yet. Wait a moment and call snapshot again."
+                    else -> "ERROR: the page is not ready (browser bridge not connected yet). Wait a moment and call snapshot again."
+                }
+                if (!loading && System.currentTimeMillis() >= bridgeDeadline) break
+                delay(200)
                 continue
             }
-            val d = ask(f, JSONObject().put("op", "snapshot").put("prefix", ""), maxOf(1000L, minOf(8000L, left)))
-            if (d == null) continue
+            val left = deadline - System.currentTimeMillis()
+            if (left <= 0) break
+            val d = ask(
+                f,
+                JSONObject().put("op", "snapshot").put("prefix", ""),
+                maxOf(1500L, minOf(7000L, left)),
+            )
+            if (d == null) {
+                failure = "ERROR: the page did not respond. Try again."
+                delay(150)
+                continue
+            }
             if (!d.optBoolean("ok", true)) {
                 failure = "ERROR: " + d.optString("msg", "The page could not be read.")
+                badReplies++
+                if (badReplies >= 3) break
+                delay(200)
                 continue
             }
+            badReplies = 0
             gotFrame = f
             gotData = d
-            break
+            if (!snapshotLooksUnfinished(d)) {
+                failure = ""
+                break
+            }
+            failure = "ERROR: the page is still loading. Wait a moment and call snapshot again."
+            delay(300)
         }
-        val top = gotFrame ?: return failure
-        val data = gotData ?: return failure
+        val top = gotFrame
+        val data = gotData
+        if (top == null || data == null) return failure
+        if (snapshotLooksUnfinished(data)) {
+            return "ERROR: the page is still loading. Wait a moment and call snapshot again."
+        }
+        if (failure.isNotEmpty()) return failure
 
         val subs = frames.filter { it.ready && !it.isTop }.take(6)
         subFrames = subs
