@@ -185,9 +185,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         }
     }
 
-    override fun log(kind: Kind, text: String) {
+    override fun log(
+        kind: Kind,
+        text: String,
+        detail: String?,
+        route: String?,
+        attempts: List<String>,
+    ) {
         if (kind == Kind.ASSISTANT) lastAssistant = text
-        entries.add(LogEntry(kind, text))
+        entries.add(LogEntry(kind, text, detail, route, attempts))
     }
 
     private fun onMain(block: () -> Unit) {
@@ -246,11 +252,70 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
                 title = first.text.trim().take(48),
                 created = chatCreated,
                 updated = System.currentTimeMillis(),
-                entries = entries.takeLast(400).map { ChatEntry(it.kind.name, it.text) },
+                entries = entries.takeLast(MAX_CHAT_ENTRIES).map { it.toChatEntry() },
                 projectId = currentProjectId,
             ),
         )
     }
+
+    /** The current chat as it would be saved or exported, or null when it has no entries. */
+    fun currentChatSnapshot(): Chat? {
+        if (entries.isEmpty()) return null
+        val firstUser = entries.firstOrNull { it.kind == Kind.USER }
+        val title = firstUser?.text?.trim()?.take(48)?.ifBlank { null } ?: "AI chat"
+        return Chat(
+            id = chatId,
+            title = title,
+            created = chatCreated,
+            updated = System.currentTimeMillis(),
+            entries = entries.takeLast(MAX_CHAT_ENTRIES).map { it.toChatEntry() },
+            projectId = if (chatPrivate) null else currentProjectId,
+        )
+    }
+
+    /**
+     * Adds chats from an import file to the saved history. Private tabs cannot import because
+     * imported chats are saved. Returns the number of chats kept.
+     */
+    fun importChats(incoming: List<Chat>): Int {
+        if (chatPrivate || incoming.isEmpty()) return 0
+        val projectIds = memories.projects().mapTo(HashSet()) { it.id }
+        val now = System.currentTimeMillis()
+        val cleaned = ArrayList<Chat>(incoming.size)
+        for (c in incoming) {
+            val list = c.entries.takeLast(MAX_CHAT_ENTRIES).mapNotNull { e ->
+                val k = runCatching { Kind.valueOf(e.kind) }.getOrNull() ?: return@mapNotNull null
+                e.copy(
+                    kind = k.name,
+                    text = e.text.take(MAX_IMPORT_TEXT),
+                    detail = e.detail?.take(MAX_IMPORT_DETAIL),
+                    route = e.route?.trim()?.take(300)?.ifBlank { null },
+                    attempts = e.attempts.take(20).map { it.take(300) },
+                    time = e.time.takeIf { it > 0 } ?: now,
+                )
+            }
+            if (list.isEmpty()) continue
+            val first = list.firstOrNull { it.kind == Kind.USER.name && it.text.isNotBlank() }
+            val created = c.created.takeIf { it > 0 } ?: list.first().time
+            val updated = c.updated.takeIf { it > 0 } ?: list.last().time
+            cleaned.add(
+                Chat(
+                    id = c.id,
+                    title = c.title.trim().take(80).ifBlank {
+                        first?.text?.trim()?.take(48)?.ifBlank { null } ?: "Imported chat"
+                    },
+                    created = created,
+                    updated = maxOf(updated, created),
+                    entries = list,
+                    projectId = c.projectId?.takeIf { it in projectIds },
+                ),
+            )
+        }
+        return chats.importAll(cleaned)
+    }
+
+    private fun LogEntry.toChatEntry(): ChatEntry =
+        ChatEntry(kind.name, text, detail, route, attempts, time)
 
     /** A short transcript so a continued chat keeps some memory of what was said. */
     private fun transcriptOf(list: List<LogEntry>): String =
@@ -411,7 +476,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     /** Replaces the text of a message without asking again (used for the AI's own replies). */
     fun editText(index: Int, text: String) {
         if (running || index !in entries.indices) return
-        entries[index] = LogEntry(entries[index].kind, text)
+        entries[index] = entries[index].copy(text = text)
         pendingContext = transcriptOf(entries.toList()).ifBlank { null }
         agent?.reset()
         persistChat()
@@ -462,7 +527,16 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         entries.clear()
         for (e in c.entries) {
             val k = runCatching { Kind.valueOf(e.kind) }.getOrNull() ?: continue
-            entries.add(LogEntry(k, e.text))
+            entries.add(
+                LogEntry(
+                    k,
+                    e.text,
+                    e.detail,
+                    e.route,
+                    e.attempts,
+                    e.time.takeIf { it > 0 } ?: c.updated,
+                ),
+            )
         }
         chatId = c.id
         chatCreated = c.created
@@ -570,5 +644,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
             mcpTools = servers.associate { s -> s.id to (byServer[s.id]?.map { it.tool } ?: emptyList()) }
             mcpStatus = if (lines.isEmpty()) "No enabled servers." else lines.joinToString("\n")
         }
+    }
+
+    private companion object {
+        const val MAX_CHAT_ENTRIES = 400
+        const val MAX_IMPORT_TEXT = 200_000
+        const val MAX_IMPORT_DETAIL = 50_000
     }
 }

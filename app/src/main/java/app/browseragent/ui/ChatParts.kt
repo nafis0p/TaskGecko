@@ -1,5 +1,6 @@
 package app.browseragent.ui
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,14 +24,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.browseragent.agent.Kind
 import app.browseragent.agent.LogEntry
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // The building blocks of the AI chat: bubbles, the steps accordion, the empty state and the
 // edit box. The panel itself is in AiPanel.kt.
@@ -103,6 +112,7 @@ private class ToolStep(
     val detail: String,
     val icon: String,
     val fallback: String,
+    val rawArgs: String,
 )
 
 private fun toolLabel(name: String): String =
@@ -144,8 +154,20 @@ private fun parseToolStep(text: String): ToolStep {
         name == "confirm" -> "warning" to "\u26a0"
         else -> "sparkles" to "\u2726"
     }
-    return ToolStep(toolLabel(name), formatToolArgs(rawArgs), icon.first, icon.second)
+    return ToolStep(toolLabel(name), formatToolArgs(rawArgs), icon.first, icon.second, rawArgs)
 }
+
+private val prettyJson = Json { prettyPrint = true }
+
+private fun prettyJsonOrRaw(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val el: JsonElement = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull() ?: return trimmed
+    return runCatching { prettyJson.encodeToString(JsonElement.serializer(), el) }.getOrDefault(trimmed)
+}
+
+private fun formatTimestamp(time: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(time))
 
 /** Collapsible list of what the agent did, with per-step status and readable tool details. */
 @Composable
@@ -256,7 +278,7 @@ internal fun StepsGroup(
                     Spacer(Modifier.height(6.dp))
                     for ((index, l) in lines.withIndex()) {
                         if (l.kind == Kind.TOOL) {
-                            ToolStepRow(parseToolStep(l.text), active && index == lastToolIndex, paused)
+                            ToolCallAccordion(l, active && index == lastToolIndex, paused)
                         } else {
                             InfoStepRow(l.text)
                         }
@@ -267,62 +289,283 @@ internal fun StepsGroup(
     }
 }
 
+/** One tool call; tapping it opens the full arguments and route details. */
 @Composable
-private fun ToolStepRow(step: ToolStep, active: Boolean, paused: Boolean = false) {
+private fun ToolCallAccordion(entry: LogEntry, active: Boolean, paused: Boolean = false) {
     val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.Top,
+    val step = parseToolStep(entry.text)
+    val rawArgs = entry.detail?.takeIf { it.isNotBlank() } ?: step.rawArgs
+    val fullArgs = remember(entry.detail, entry.text) { prettyJsonOrRaw(rawArgs) }
+    val key = entry.time.toString() + "|" + entry.text + "|" + (entry.detail ?: "")
+    var open by remember(key) { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val ctx = LocalContext.current
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClickLabel = if (open) "Hide tool details" else "Inspect tool details") { open = !open }
+            .padding(vertical = 4.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(9.dp),
-            color = if (active) cs.primary.copy(alpha = 0.16f) else cs.surfaceContainerHighest.copy(alpha = 0.8f),
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
         ) {
-            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-                if (active && paused) {
-                    AppIcon("pause", size = 14.dp, tint = cs.primary, fallback = "\u23f8")
-                } else if (active) {
-                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = cs.primary)
-                } else {
-                    AppIcon(step.icon, size = 14.dp, tint = cs.primary, fallback = step.fallback)
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = if (active) cs.primary.copy(alpha = 0.16f) else cs.surfaceContainerHighest.copy(alpha = 0.8f),
+            ) {
+                Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                    if (active && paused) {
+                        AppIcon("pause", size = 14.dp, tint = cs.primary, fallback = "\u23f8")
+                    } else if (active) {
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = cs.primary)
+                    } else {
+                        AppIcon(step.icon, size = 14.dp, tint = cs.primary, fallback = step.fallback)
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        step.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (active) {
+                        Text(
+                            if (paused) "Paused" else "Running",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    } else {
+                        AppIcon(
+                            "check",
+                            size = 13.dp,
+                            tint = cs.primary.copy(alpha = 0.75f),
+                            contentDescription = "Done",
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    AppIcon(
+                        if (open) "chevron-up" else "chevron-down",
+                        size = 14.dp,
+                        tint = cs.onSurfaceVariant,
+                        fallback = if (open) "\u2303" else "\u2304",
+                        contentDescription = if (open) "Hide tool details" else "Inspect tool details",
+                    )
+                }
+                if (step.detail.isNotBlank()) {
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        step.detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = if (open) 4 else 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    step.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                )
-                Spacer(Modifier.weight(1f))
-                if (active) {
-                    Text(
-                        if (paused) "Paused" else "Running",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                } else {
-                    AppIcon(
-                        "check",
-                        size = 13.dp,
-                        tint = cs.primary.copy(alpha = 0.75f),
-                        contentDescription = "Done",
-                    )
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = cs.surface.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().padding(start = 34.dp, top = 6.dp),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Tool details",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (entry.time > 0) {
+                            Text(
+                                formatTimestamp(entry.time),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (fullArgs.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                fullArgs,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.onSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(fullArgs))
+                                Toast.makeText(ctx, "Tool details copied", Toast.LENGTH_SHORT).show()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            AppIcon("copy", size = 14.dp, fallback = "\ud83d\udccb")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copy details", style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else {
+                        Text(
+                            "No arguments were recorded for this call.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    RouteSummary(entry.route, entry.attempts)
                 }
             }
-            if (step.detail.isNotBlank()) {
-                Spacer(Modifier.height(1.dp))
+        }
+    }
+}
+
+@Composable
+private fun RouteSummary(
+    route: String?,
+    attempts: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    if (route.isNullOrBlank() && attempts.isEmpty()) return
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (!route.isNullOrBlank()) {
+            Text(
+                "Used route: " + route,
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurface,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        if (attempts.isNotEmpty()) {
+            Text(
+                "Tried before:",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+            )
+            for (a in attempts) {
                 Text(
-                    step.detail,
+                    "\u2022 " + a,
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+/** A collapsible "Details (routes)" block showing which route answered and what fell back. */
+@Composable
+internal fun RouteDetails(
+    route: String?,
+    attempts: List<String>,
+    time: Long = 0L,
+    modifier: Modifier = Modifier,
+) {
+    if (route.isNullOrBlank() && attempts.isEmpty() && time <= 0) return
+    val cs = MaterialTheme.colorScheme
+    val stateKey = (route ?: "") + "|" + attempts.joinToString("|") + "|" + time
+    var open by remember(stateKey) { mutableStateOf(false) }
+    val summary = when {
+        !route.isNullOrBlank() -> route
+        attempts.isNotEmpty() -> attempts.last()
+        else -> "Recorded details"
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cs.surfaceContainerHigh.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+        modifier = modifier.fillMaxWidth(0.98f),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        onClickLabel = if (open) "Hide details and routes" else "Show details and routes",
+                    ) { open = !open }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppIcon(
+                    "info",
+                    size = 14.dp,
+                    tint = cs.onSurfaceVariant,
+                    fallback = "i",
+                )
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Details (routes)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                    )
+                    if (!open) {
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                AppIcon(
+                    if (open) "chevron-up" else "chevron-down",
+                    size = 15.dp,
+                    tint = cs.onSurfaceVariant,
+                    fallback = if (open) "\u2303" else "\u2304",
+                    contentDescription = if (open) "Hide details and routes" else "Show details and routes",
+                )
+            }
+            AnimatedVisibility(
+                visible = open,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(
+                    Modifier.padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+                    if (route.isNullOrBlank()) {
+                        Text(
+                            "No route was recorded for this message.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    } else {
+                        RouteSummary(route, attempts)
+                    }
+                    if (time > 0) {
+                        Text(
+                            "Recorded " + formatTimestamp(time),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -471,7 +714,14 @@ private fun AssistantBubble(text: String) {
 
 /** Reasoning from a thinking model. It stays separate from the answer, hidden until opened. */
 @Composable
-internal fun DeepThinkCard(text: String, live: Boolean = false, paused: Boolean = false) {
+internal fun DeepThinkCard(
+    text: String,
+    live: Boolean = false,
+    paused: Boolean = false,
+    route: String? = null,
+    attempts: List<String> = emptyList(),
+    time: Long = 0L,
+) {
     val cs = MaterialTheme.colorScheme
     // Keep the user's choice while streamed chunks arrive (live ignores the growing text), but
     // start hidden again when a different saved reasoning card reuses this spot.
@@ -514,10 +764,16 @@ internal fun DeepThinkCard(text: String, live: Boolean = false, paused: Boolean 
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "DeepThink",
+                            "Thoughts",
                             style = MaterialTheme.typography.labelLarge,
                             color = cs.primary,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "DeepThink",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
                         )
                         if (live) {
                             Spacer(Modifier.width(6.dp))
@@ -582,17 +838,27 @@ internal fun DeepThinkCard(text: String, live: Boolean = false, paused: Boolean 
                     color = cs.surface.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text.ifBlank { if (live) "Waiting for the model's reasoning\u2026" else "" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 260.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
+                    Column(Modifier.fillMaxWidth()) {
+                        SelectionContainer {
+                            Text(
+                                text.ifBlank { if (live) "Waiting for the model's reasoning\u2026" else "" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                        if (!live && (!route.isNullOrBlank() || attempts.isNotEmpty())) {
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+                            RouteSummary(
+                                route,
+                                attempts,
+                                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -740,6 +1006,23 @@ internal fun EditBox(
 }
 
 @Composable
+private fun SmallAction(
+    icon: String,
+    fallback: String,
+    label: String,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) {
+        AppIcon(icon, size = 15.dp, fallback = fallback)
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
 internal fun Bubble(
     e: LogEntry,
     busy: Boolean,
@@ -750,6 +1033,7 @@ internal fun Bubble(
     onCancel: () -> Unit,
     onSave: () -> Unit,
     onCopy: (String) -> Unit,
+    onInspect: (LogEntry) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     when (e.kind) {
@@ -778,24 +1062,11 @@ internal fun Bubble(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.End) {
-                    TextButton(
-                        onClick = { onCopy(e.text) },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        AppIcon("copy", size = 15.dp, fallback = "\ud83d\udccb")
-                        Spacer(Modifier.width(4.dp))
-                        Text("Copy", style = MaterialTheme.typography.labelSmall)
-                    }
+                    SmallAction("copy", "\ud83d\udccb", "Copy") { onCopy(e.text) }
                     if (!busy) {
-                        TextButton(
-                            onClick = onStartEdit,
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) {
-                            AppIcon("edit", size = 15.dp, fallback = "\u270e")
-                            Spacer(Modifier.width(4.dp))
-                            Text("Edit", style = MaterialTheme.typography.labelSmall)
-                        }
+                        SmallAction("edit", "\u270e", "Edit", onStartEdit)
                     }
+                    SmallAction("info", "i", "Inspect") { onInspect(e) }
                 }
             }
         }
@@ -805,28 +1076,23 @@ internal fun Bubble(
             } else {
                 AssistantBubble(e.text)
                 Row {
-                    TextButton(
-                        onClick = { onCopy(e.text) },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        AppIcon("copy", size = 15.dp, fallback = "\ud83d\udccb")
-                        Spacer(Modifier.width(4.dp))
-                        Text("Copy", style = MaterialTheme.typography.labelSmall)
-                    }
+                    SmallAction("copy", "\ud83d\udccb", "Copy") { onCopy(e.text) }
                     if (!busy) {
-                        TextButton(
-                            onClick = onStartEdit,
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) {
-                            AppIcon("edit", size = 15.dp, fallback = "\u270e")
-                            Spacer(Modifier.width(4.dp))
-                            Text("Edit", style = MaterialTheme.typography.labelSmall)
-                        }
+                        SmallAction("edit", "\u270e", "Edit", onStartEdit)
                     }
+                    SmallAction("info", "i", "Inspect") { onInspect(e) }
                 }
+                Spacer(Modifier.height(2.dp))
+                RouteDetails(e.route, e.attempts, e.time)
             }
         }
-        Kind.REASONING -> DeepThinkCard(e.text)
+        Kind.REASONING -> Column(Modifier.fillMaxWidth()) {
+            DeepThinkCard(e.text, route = e.route, attempts = e.attempts, time = e.time)
+            Row {
+                SmallAction("copy", "\ud83d\udccb", "Copy") { onCopy(e.text) }
+                SmallAction("info", "i", "Inspect") { onInspect(e) }
+            }
+        }
         Kind.ERROR -> Column(Modifier.fillMaxWidth()) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -850,15 +1116,133 @@ internal fun Bubble(
                     }
                 }
             }
-            TextButton(
-                onClick = { onCopy(e.text) },
-                contentPadding = PaddingValues(horizontal = 8.dp),
-            ) {
-                AppIcon("copy", size = 15.dp, fallback = "\ud83d\udccb")
-                Spacer(Modifier.width(4.dp))
-                Text("Copy", style = MaterialTheme.typography.labelSmall)
+            Row {
+                SmallAction("copy", "\ud83d\udccb", "Copy") { onCopy(e.text) }
+                SmallAction("info", "i", "Inspect") { onInspect(e) }
             }
         }
         else -> {}
     }
+}
+
+/** Shows the complete text, metadata, route and tool details of one message. */
+@Composable
+internal fun InspectEntryDialog(
+    entry: LogEntry,
+    onDismiss: () -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val kindLabel = when (entry.kind) {
+        Kind.USER -> "You"
+        Kind.ASSISTANT -> "Assistant"
+        Kind.REASONING -> "Thoughts"
+        Kind.TOOL -> "Tool call"
+        Kind.INFO -> "Details"
+        Kind.ERROR -> "Error"
+    }
+    val fullText = remember(entry) {
+        buildString {
+            append("Type: ").append(kindLabel).append('\n')
+            if (entry.time > 0) append("Time: ").append(formatTimestamp(entry.time)).append('\n')
+            if (!entry.route.isNullOrBlank()) append("Route: ").append(entry.route).append('\n')
+            if (entry.attempts.isNotEmpty()) {
+                append("Tried before: ").append(entry.attempts.joinToString("; ")).append('\n')
+            }
+            append('\n').append(entry.text)
+            entry.detail?.takeIf { it.isNotBlank() }?.let {
+                append("\n\nFull details:\n").append(it)
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Inspect message") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            "Type: $kindLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (entry.time > 0) {
+                            Text(
+                                "Time: " + formatTimestamp(entry.time),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        if (!entry.route.isNullOrBlank()) {
+                            Text(
+                                "Route: " + entry.route,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        if (entry.attempts.isNotEmpty()) {
+                            Text(
+                                "Tried before:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            for (a in entry.attempts) {
+                                Text(
+                                    "\u2022 " + a,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    if (entry.kind == Kind.TOOL) "Call" else "Text",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                SelectionContainer {
+                    Text(entry.text, style = MaterialTheme.typography.bodySmall)
+                }
+                entry.detail?.takeIf { it.isNotBlank() }?.let { detail ->
+                    Text(
+                        if (entry.kind == Kind.TOOL) "Full arguments" else "Full details",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    SelectionContainer {
+                        Text(
+                            detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onCopy(fullText) }) {
+                AppIcon("copy", size = 15.dp, fallback = "\ud83d\udccb")
+                Spacer(Modifier.width(4.dp))
+                Text("Copy details")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
 }

@@ -846,6 +846,7 @@ private fun HistoryScreen(vm: AgentViewModel, browser: BrowserController, onOpen
 @Composable
 private fun ChatsScreen(vm: AgentViewModel, onOpen: () -> Unit) {
     val fmt = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    val transfer = rememberChatTransfer(vm)
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Button(
@@ -858,6 +859,10 @@ private fun ChatsScreen(vm: AgentViewModel, onOpen: () -> Unit) {
             AppIcon("new_chat", size = 18.dp, fallback = "+")
             Spacer(Modifier.width(6.dp))
             Text("New AI chat")
+        }
+        ChatTransferButtons(transfer, vm.chats.chats.toList())
+        if (transfer.busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             if (vm.chats.chats.isEmpty()) {
@@ -904,4 +909,5 @@ private fun ChatsScreen(vm: AgentViewModel, onOpen: () -> Unit) {
             }
         }
     }
+    ChatTransferResultDialog(transfer)
 }

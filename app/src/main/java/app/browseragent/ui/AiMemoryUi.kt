@@ -54,9 +54,15 @@ internal fun AiSheetHeader(
 // ==================================================================== AI chat history
 
 @Composable
-internal fun AiChatHistorySheet(vm: AgentViewModel, onBack: () -> Unit, onOpened: () -> Unit) {
+internal fun AiChatHistorySheet(
+    vm: AgentViewModel,
+    transfer: ChatTransferState,
+    onBack: () -> Unit,
+    onOpened: () -> Unit,
+) {
     val fmt = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     var filing by remember { mutableStateOf<Chat?>(null) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
         AiSheetHeader("Chat history", onBack)
         Button(
@@ -64,12 +70,22 @@ internal fun AiChatHistorySheet(vm: AgentViewModel, onBack: () -> Unit, onOpened
                 vm.newChat()
                 onOpened()
             },
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
         ) {
             AppIcon("new_chat", size = 18.dp, fallback = "+")
             Spacer(Modifier.width(6.dp))
             Text("New chat")
         }
+        ChatTransferButtons(transfer, vm.chats.chats.toList())
+        if (transfer.busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+        }
+        Text(
+            "Import accepts JSON chat exports. Private-tab chats are not saved or listed here.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             if (vm.chats.chats.isEmpty()) {
                 item {
@@ -109,16 +125,42 @@ internal fun AiChatHistorySheet(vm: AgentViewModel, onBack: () -> Unit, onOpened
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    TextButton(onClick = { filing = c }) {
-                        AppIcon(
-                            "project",
-                            size = 16.dp,
-                            fallback = "\ud83d\udcc1",
-                            contentDescription = "Move chat to project",
-                        )
-                    }
-                    TextButton(onClick = { vm.deleteChat(c.id) }) {
-                        AppIcon("delete_bin", size = 16.dp, fallback = "\ud83d\uddd1", contentDescription = "Delete chat")
+                    Box {
+                        TextButton(onClick = { menuFor = c.id }) {
+                            AppIcon(
+                                "more-vertical",
+                                size = 18.dp,
+                                fallback = "\u22ee",
+                                contentDescription = "Chat options",
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuFor == c.id,
+                            onDismissRequest = { menuFor = null },
+                        ) {
+                            MenuRow("Export JSON", icon = "share", iconFallback = "\u2197") {
+                                menuFor = null
+                                transfer.exportJson(
+                                    listOf(c),
+                                    c.title.ifBlank { "browser-agent-chat" },
+                                )
+                            }
+                            MenuRow("Export Markdown", icon = "share", iconFallback = "\u2197") {
+                                menuFor = null
+                                transfer.exportMarkdown(
+                                    listOf(c),
+                                    c.title.ifBlank { "browser-agent-chat" },
+                                )
+                            }
+                            MenuRow("Move to project", icon = "project", iconFallback = "\ud83d\udcc1") {
+                                menuFor = null
+                                filing = c
+                            }
+                            MenuRow("Delete", icon = "delete_bin", iconFallback = "\ud83d\uddd1") {
+                                menuFor = null
+                                vm.deleteChat(c.id)
+                            }
+                        }
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))

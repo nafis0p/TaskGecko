@@ -21,10 +21,26 @@ import kotlinx.serialization.json.*
 
 enum class Kind { USER, ASSISTANT, REASONING, TOOL, INFO, ERROR }
 
-data class LogEntry(val kind: Kind, val text: String)
+data class LogEntry(
+    val kind: Kind,
+    val text: String,
+    /** Full details for the entry, e.g. complete tool-call arguments. */
+    val detail: String? = null,
+    /** Provider/model route that produced this reply, when known. */
+    val route: String? = null,
+    /** Routes that were tried and failed before [route]. */
+    val attempts: List<String> = emptyList(),
+    val time: Long = System.currentTimeMillis(),
+)
 
 interface AgentUi {
-    fun log(kind: Kind, text: String)
+    fun log(
+        kind: Kind,
+        text: String,
+        detail: String? = null,
+        route: String? = null,
+        attempts: List<String> = emptyList(),
+    )
 
     /** Shows a growing reply while the provider streams it. */
     fun streamStart()
@@ -123,6 +139,7 @@ private fun mcpToolJson(e: McpEntry): JsonObject = buildJsonObject {
 
 private const val MAX_STEPS = 25
 private const val MAX_TOOL_CHARS = 14000
+private const val MAX_TOOL_DETAIL_CHARS = 20000
 private const val MAX_LEDGER = 25
 private const val MIN_REDACT = 4
 private const val PH = "\$"
@@ -692,13 +709,22 @@ class Agent(
             // The big snapshot was only needed for the first decision; later steps get fresh ones.
             if (step == 1) messages[userIdx] = msg("user", shortText)
             if (res.attempts.isNotEmpty()) {
-                ui.log(Kind.INFO, "Fallback: " + res.attempts.joinToString("; ") + " -> " + res.via)
+                ui.log(
+                    Kind.INFO,
+                    "Fallback: " + res.attempts.joinToString("; ") + " -> " + res.via,
+                    route = res.via,
+                    attempts = res.attempts,
+                )
             }
             // Reasoning is shown to the user and only kept for same-turn tool follow-ups. It is
             // stripped from history before the next turn.
             messages.add(assistantMsg(res.content, res.toolCalls, res.reasoning))
-            res.reasoning?.takeIf { it.isNotBlank() }?.let { ui.log(Kind.REASONING, it) }
-            res.content?.takeIf { it.isNotBlank() }?.let { ui.log(Kind.ASSISTANT, it) }
+            res.reasoning?.takeIf { it.isNotBlank() }?.let {
+                ui.log(Kind.REASONING, it, route = res.via, attempts = res.attempts)
+            }
+            res.content?.takeIf { it.isNotBlank() }?.let {
+                ui.log(Kind.ASSISTANT, it, route = res.via, attempts = res.attempts)
+            }
             if (res.toolCalls.isEmpty()) return
 
             // Placeholders keep the history valid even if the run is cancelled midway.
@@ -706,7 +732,13 @@ class Agent(
             for (c in res.toolCalls) messages.add(toolMsg(c.id, "(cancelled before execution)"))
             for ((i, call) in res.toolCalls.withIndex()) {
                 waitIfPaused()
-                ui.log(Kind.TOOL, call.name + "(" + call.arguments.take(120) + ")")
+                ui.log(
+                    Kind.TOOL,
+                    call.name + "(" + call.arguments.take(120) + ")",
+                    detail = call.arguments.take(MAX_TOOL_DETAIL_CHARS),
+                    route = res.via,
+                    attempts = res.attempts,
+                )
                 val (text, isSnapshot) = execute(call, entries)
                 if (isSnapshot) {
                     pruneSnapshots()

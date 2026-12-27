@@ -3,6 +3,7 @@ package app.browseragent.agent
 import app.browseragent.browser.BrowserController
 import app.browseragent.data.AppPrefs
 import app.browseragent.data.Store
+import app.browseragent.llm.ChatResult
 import app.browseragent.llm.LlmException
 import app.browseragent.llm.LlmRouter
 import app.browseragent.llm.Thinking
@@ -73,7 +74,7 @@ class Orchestrator(
     }
 
     /** One plain model call (no tools) for the planner or the checker. */
-    private suspend fun ask(aliasName: String, system: String, user: String): String {
+    private suspend fun ask(aliasName: String, system: String, user: String): ChatResult {
         val alias = aliasName.ifBlank { null }
             ?: store.activeAlias
             ?: throw LlmException("Add a model in the Providers tab first.")
@@ -86,9 +87,14 @@ class Orchestrator(
             awaitPause = pauseGate,
         )
         if (res.attempts.isNotEmpty()) {
-            ui.log(Kind.INFO, "Fallback: " + res.attempts.joinToString("; ") + " -> " + res.via)
+            ui.log(
+                Kind.INFO,
+                "Fallback: " + res.attempts.joinToString("; ") + " -> " + res.via,
+                route = res.via,
+                attempts = res.attempts,
+            )
         }
-        return res.content.orEmpty().trim()
+        return res
     }
 
     /** Runs the executor with its own model (the override is never saved). */
@@ -106,12 +112,13 @@ class Orchestrator(
 
         ui.log(Kind.INFO, "Planner is working out the steps...")
         val plannerPrompt = store.plannerPrompt?.takeIf { it.isNotBlank() } ?: DEFAULT_PLANNER_PROMPT
-        val plan = ask(
+        val planRes = ask(
             store.plannerAlias,
             plannerPrompt,
             "Goal:\n" + goal + "\n\nCurrent page:\n" + pageState(5000),
         )
-        ui.log(Kind.ASSISTANT, "Plan\n" + plan)
+        val plan = planRes.content.orEmpty().trim()
+        ui.log(Kind.ASSISTANT, "Plan\n" + plan, route = planRes.via, attempts = planRes.attempts)
         if (plan.trimStart().startsWith("No browsing needed", ignoreCase = true)) return
 
         val executorPrompt = store.executorPrompt?.takeIf { it.isNotBlank() } ?: DEFAULT_EXECUTOR_PROMPT
@@ -131,7 +138,7 @@ class Orchestrator(
             val report = lastAssistant()
 
             ui.log(Kind.INFO, "Checker is verifying the result...")
-            val verdict = ask(
+            val verdictRes = ask(
                 store.checkerAlias,
                 checkerPrompt,
                 "Goal:\n" + goal +
@@ -139,8 +146,9 @@ class Orchestrator(
                     "\n\nExecutor report:\n" + redact(report) +
                     "\n\nCurrent page:\n" + pageState(7000),
             )
+            val verdict = verdictRes.content.orEmpty().trim()
             val pass = verdict.trimStart().startsWith("PASS", ignoreCase = true)
-            ui.log(Kind.ASSISTANT, "Checker\n" + verdict)
+            ui.log(Kind.ASSISTANT, "Checker\n" + verdict, route = verdictRes.via, attempts = verdictRes.attempts)
             if (pass) return
             if (round >= store.maxFixRounds) {
                 ui.log(

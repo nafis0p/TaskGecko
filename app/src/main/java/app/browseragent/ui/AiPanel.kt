@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.browseragent.agent.AgentViewModel
 import app.browseragent.agent.Kind
+import app.browseragent.agent.LogEntry
 import app.browseragent.agent.PdfHub
 import app.browseragent.agent.VideoHub
 
@@ -59,6 +60,9 @@ internal fun AiPanel(
     var moreOpen by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<AiSheet?>(null) }
+    var exportChatDialog by remember { mutableStateOf(false) }
+    var inspectEntry by remember { mutableStateOf<LogEntry?>(null) }
+    val transfer = rememberChatTransfer(vm)
     BackHandler(enabled = sheet != null) { sheet = null }
     // Index of the message that is being edited (-1: none) and its text.
     var editing by remember { mutableStateOf(-1) }
@@ -241,6 +245,22 @@ internal fun AiPanel(
                                 sheet = null
                                 vm.newChat()
                             }
+                            MenuRow("Export chat\u2026", icon = "share", iconFallback = "\u2197") {
+                                moreOpen = false
+                                if (vm.currentChatIsPrivate) {
+                                    transfer.fail(
+                                        "Private-tab chats are not exported. Open a normal tab to export a chat.",
+                                    )
+                                } else if (vm.currentChatSnapshot() == null) {
+                                    transfer.fail("This chat has no messages to export.")
+                                } else {
+                                    exportChatDialog = true
+                                }
+                            }
+                            MenuRow("Import chats", icon = "download", iconFallback = "\u21e9") {
+                                moreOpen = false
+                                transfer.importChats()
+                            }
                             MenuRow(
                                 "Share my activity with AI",
                                 checked = vm.prefs.shareActivity,
@@ -267,6 +287,7 @@ internal fun AiPanel(
                     when (sheet) {
                         AiSheet.HISTORY -> AiChatHistorySheet(
                             vm = vm,
+                            transfer = transfer,
                             onBack = { sheet = null },
                             onOpened = { sheet = null; editing = -1 },
                         )
@@ -378,6 +399,7 @@ internal fun AiPanel(
                                             editing = -1
                                         },
                                         onCopy = { copy(it) },
+                                        onInspect = { inspectEntry = it },
                                     )
                                     is ChatItem.Steps -> {
                                         val isLast = g === groups.last()
@@ -568,6 +590,38 @@ internal fun AiPanel(
             }
         }
     }
+    if (exportChatDialog) {
+        ChatExportFormatDialog(
+            title = "Export this chat",
+            onDismiss = { exportChatDialog = false },
+            onJson = {
+                exportChatDialog = false
+                val snapshot = vm.currentChatSnapshot()
+                if (snapshot == null) {
+                    transfer.fail("This chat has no messages to export.")
+                } else {
+                    transfer.exportJson(listOf(snapshot), snapshot.title.ifBlank { "browser-agent-chat" })
+                }
+            },
+            onMarkdown = {
+                exportChatDialog = false
+                val snapshot = vm.currentChatSnapshot()
+                if (snapshot == null) {
+                    transfer.fail("This chat has no messages to export.")
+                } else {
+                    transfer.exportMarkdown(listOf(snapshot), snapshot.title.ifBlank { "browser-agent-chat" })
+                }
+            },
+        )
+    }
+    inspectEntry?.let { entry ->
+        InspectEntryDialog(
+            entry = entry,
+            onDismiss = { inspectEntry = null },
+            onCopy = { copy(it) },
+        )
+    }
+    ChatTransferResultDialog(transfer)
 }
 
 /** The drag handle at the free edge of the AI panel; dragging it makes the panel taller or shorter. */

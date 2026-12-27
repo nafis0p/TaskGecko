@@ -13,13 +13,25 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.UUID
 
 @Serializable
 data class HistoryEntry(val url: String, val title: String, val time: Long)
 
 /** One line of a saved chat. kind is the name of agent.Kind. */
 @Serializable
-data class ChatEntry(val kind: String, val text: String)
+data class ChatEntry(
+    val kind: String,
+    val text: String,
+    /** Full entry details, such as the complete arguments of a tool call. */
+    val detail: String? = null,
+    /** The provider/model route that produced this entry. */
+    val route: String? = null,
+    /** Routes tried and failed before [route]. */
+    val attempts: List<String> = emptyList(),
+    /** When the entry was recorded (0 for chats saved before this was kept). */
+    val time: Long = 0L,
+)
 
 @Serializable
 data class Chat(
@@ -140,6 +152,32 @@ class ChatStore(context: Context) {
     fun clear() {
         chats.clear()
         file.save(emptyList())
+    }
+
+    /**
+     * Adds imported chats to the saved history. Existing chats are never overwritten: an imported
+     * chat that reuses an id gets a new one. Returns how many imported chats were kept (the list
+     * keeps at most [MAX] most recently updated chats).
+     */
+    fun importAll(items: List<Chat>): Int {
+        if (items.isEmpty()) return 0
+        val existingIds = chats.mapTo(HashSet()) { it.id }
+        val usedIds = HashSet(existingIds)
+        val incoming = ArrayList<Chat>(items.size)
+        for (c in items) {
+            var id = c.id.trim().ifBlank { UUID.randomUUID().toString() }
+            if (!usedIds.add(id)) {
+                do {
+                    id = UUID.randomUUID().toString()
+                } while (!usedIds.add(id))
+            }
+            incoming.add(c.copy(id = id))
+        }
+        val merged = (incoming + chats).sortedByDescending { it.updated }.take(MAX)
+        chats.clear()
+        chats.addAll(merged)
+        file.save(chats.toList())
+        return merged.count { it.id !in existingIds }
     }
 
     private companion object {
