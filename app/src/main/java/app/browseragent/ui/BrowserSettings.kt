@@ -1688,6 +1688,17 @@ internal fun BrowserPrivacySettings(vm: AgentViewModel, prefs: AppPrefs) {
                     Spacer(Modifier.width(6.dp))
                     Text("Delete all saved AI chats")
                 }
+                OutlinedButton(
+                    onClick = {
+                        vm.clearAllProjectsAndMemories()
+                        note = "All projects and long-term memory deleted."
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppIcon("folder", size = 18.dp, fallback = "\ud83d\udcc1")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete projects and long-term memory")
+                }
             }
         }
 

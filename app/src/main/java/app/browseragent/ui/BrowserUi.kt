@@ -887,10 +887,14 @@ private fun ChatsScreen(vm: AgentViewModel, onOpen: () -> Unit) {
                             fontWeight = FontWeight.Medium,
                         )
                         val n = c.entries.count { it.kind == Kind.USER.name }
+                        val projectName = c.projectId?.let { vm.memories.project(it)?.name }
                         Text(
-                            fmt.format(Date(c.updated)) + "  \u00b7  " + n + " message(s)",
+                            (if (projectName != null) projectName + "  \u00b7  " else "") +
+                                fmt.format(Date(c.updated)) + "  \u00b7  " + n + " message(s)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     TextButton(onClick = { vm.deleteChat(c.id) }) {

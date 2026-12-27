@@ -541,6 +541,7 @@
   function reportForm() {
     if (!isHttp()) return;
     if (isTop && video) video.report();
+    if (isTop && reader) reader.report(false);
     var page = location.origin + location.pathname + location.search;
     if (page !== lastPage) {
       lastPage = page;
@@ -1185,11 +1186,20 @@
     port.postMessage({ type: 'reply', rid: msg.rid, data: data });
   });
 
-  port.postMessage({ type: 'hello', top: isTop, url: location.href });
+  function sendHello() {
+    try { port.postMessage({ type: 'hello', top: isTop, url: location.href }); } catch (e) {}
+  }
+  sendHello();
+  // Re-announce after the document is ready and when restored from the back/forward cache, so
+  // settings such as the video Ask AI button are applied even if the first message raced.
+  document.addEventListener('DOMContentLoaded', sendHello);
+  window.addEventListener('load', sendHello);
+  window.addEventListener('pageshow', sendHello);
 
   // ---- Tell the app which page is open (browsing history) and its HTTP status (404 page).
   function sendPage() {
     if (!isTop) return;
+    if (reader) reader.report(true);
     var status = 0;
     try {
       var nav = performance.getEntriesByType('navigation')[0];

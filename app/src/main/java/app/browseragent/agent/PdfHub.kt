@@ -4,8 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.browseragent.browser.BrowserTab
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Questions about PDFs. The browser shows an Ask about PDF action while a PDF is on screen; tapping
@@ -15,6 +17,8 @@ import kotlinx.coroutines.withContext
  * The extracted text stays in memory only and lives only while the chat does.
  */
 object PdfHub {
+    private const val LOAD_TIMEOUT_MS = 35_000L
+
     /** The PDF the user tapped Ask about PDF on. */
     class Target(
         val tab: BrowserTab,
@@ -53,14 +57,38 @@ object PdfHub {
     private fun stillOn(t: Target): Boolean =
         !t.tab.isHome && t.tab.pageError == null && t.tab.url == t.url
 
-    /** Reads a PDF's bytes from its tab and extracts its text. Returns null when that fails. */
+    /**
+     * Reads a PDF's bytes from its tab and extracts its text. Returns null when that fails, the
+     * page changes, extraction takes too long or the file cannot be parsed; it never throws a
+     * parsing error back to the caller.
+     */
     suspend fun load(t: Target): PdfDoc? {
-        if (!withContext(Dispatchers.Main) { stillOn(t) }) return null
-        val bytes = t.tab.readPdfBytes() ?: return null
-        if (!withContext(Dispatchers.Main) { stillOn(t) }) return null
-        val url = t.url.ifBlank { t.tab.url }
-        val title = t.title.ifBlank { t.tab.title }
-        val doc = withContext(Dispatchers.Default) { PdfText.extract(bytes, url, title) } ?: return null
-        return if (withContext(Dispatchers.Main) { stillOn(t) }) doc else null
+        return try {
+            if (!withContext(Dispatchers.Main) { stillOn(t) }) return null
+            val bytes = try {
+                t.tab.readPdfBytes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                null
+            } ?: return null
+            if (!withContext(Dispatchers.Main) { stillOn(t) }) return null
+            val url = t.url.ifBlank { t.tab.url }
+            val title = t.title.ifBlank { t.tab.title }
+            val doc = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                withContext(Dispatchers.Default) {
+                    try {
+                        PdfText.extract(bytes, url, title)
+                    } catch (e: Throwable) {
+                        null
+                    }
+                }
+            } ?: return null
+            if (withContext(Dispatchers.Main) { stillOn(t) }) doc else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
+        }
     }
 }

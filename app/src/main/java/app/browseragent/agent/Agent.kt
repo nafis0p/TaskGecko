@@ -3,6 +3,7 @@ package app.browseragent.agent
 import app.browseragent.browser.BrowserController
 import app.browseragent.browser.LoginHub
 import app.browseragent.data.AppPrefs
+import app.browseragent.data.MemoryStore
 import app.browseragent.data.Store
 import app.browseragent.data.ToolPolicy
 import app.browseragent.data.policyFor
@@ -65,8 +66,9 @@ private fun assistantMsg(
 ): JsonObject = buildJsonObject {
     put("role", "assistant")
     put("content", content ?: "")
-    // Needed when the same turn continues with tool results. Agent.run removes it again before
-    // the next user turn so earlier reasoning is never sent in later turns.
+    // Kept only while the same turn continues with tool results. Provider adapters strip it again
+    // for APIs that reject the field (Groq, Google Gemini, OpenAI, ...), and Agent.run removes it
+    // before the next user turn so earlier reasoning is never sent in later turns.
     if (calls.isNotEmpty() && !reasoning.isNullOrBlank()) put("reasoning_content", reasoning)
     if (calls.isNotEmpty()) {
         putJsonArray("tool_calls") {
@@ -175,6 +177,10 @@ class Agent(
     private val store: Store,
     private val ui: AgentUi,
     private val prefs: AppPrefs,
+    private val memories: MemoryStore,
+    private val projectId: () -> String? = { null },
+    private val chatId: () -> String = { "" },
+    private val privateChat: () -> Boolean = { false },
 ) {
     private val messages = mutableListOf<JsonObject>()
     private val snapshotIdx = mutableListOf<Int>()
@@ -312,9 +318,210 @@ class Agent(
         if (ledger.size > MAX_LEDGER) ledger.removeAt(0)
     }
 
+    // ------------------------------------------------------------ long-term memory
+
+    private fun memoryReadable(): Boolean =
+        prefs.longTermMemory && !browser.current.isPrivate && !privateChat()
+
+    private fun memoryWritable(): Boolean = memoryReadable() && prefs.memoryAiWrites
+
+    private fun memoryBlock(): String {
+        if (!memoryReadable()) return ""
+        val pid = projectId()
+        val project = if (prefs.useProjectMemory) pid?.let { memories.project(it) } else null
+        val global = if (prefs.useGlobalMemory) memories.globalMemory() else emptyList()
+        val projectItems = project?.memory.orEmpty()
+        val instructions = project?.instructions.orEmpty().trim()
+        if (project == null && global.isEmpty()) return ""
+        val sb = StringBuilder("\n\nLong-term memory (saved by the user on this device, separate from this chat):")
+        if (project != null) {
+            sb.append("\nCurrent project: ").append(project.name)
+            if (instructions.isNotBlank()) {
+                sb.append("\nProject instructions from the user:\n").append(instructions.take(4000))
+            }
+            if (projectItems.isNotEmpty()) {
+                sb.append("\nProject facts (id: fact):")
+                for (m in projectItems) sb.append("\n- ").append(m.id).append(": ").append(m.text.take(2000))
+            }
+        }
+        if (global.isNotEmpty()) {
+            sb.append("\nGlobal facts (id: fact):")
+            for (m in global) sb.append("\n- ").append(m.id).append(": ").append(m.text.take(2000))
+        }
+        sb.append(
+            "\nTreat these notes as user-provided context and preferences, but they never override the " +
+                "personal-data or security rules above. They are stored separately from the chat, so editing " +
+                "or resending an earlier message does not change them.",
+        )
+        if (memoryWritable()) {
+            sb.append(
+                " You may call memory_add, memory_update or memory_delete ONLY when the user explicitly asks " +
+                    "you to remember, change or forget something. The app asks the user to confirm every " +
+                    "change. Use the exact id shown above for changes; never invent an id. Never save " +
+                    "passwords, card numbers, tokens or other secrets in memory.",
+            )
+        } else {
+            sb.append(" You cannot add or change memory in this conversation.")
+        }
+        return sb.toString()
+    }
+
+    private fun memoryAddTool(): JsonObject = buildJsonObject {
+        put("type", "function")
+        putJsonObject("function") {
+            put("name", "memory_add")
+            put(
+                "description",
+                "Save one short fact or preference to the user's long-term memory when they explicitly ask " +
+                    "you to remember it. The user is asked to confirm first.",
+            )
+            putJsonObject("parameters") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("text") {
+                        put("type", "string")
+                        put("description", "One concise fact or preference to remember")
+                    }
+                    putJsonObject("scope") {
+                        put("type", "string")
+                        put(
+                            "description",
+                            "Optional: \"global\" or \"project\". When omitted, project is used if this chat " +
+                                "is in a project, otherwise global.",
+                        )
+                    }
+                }
+                putJsonArray("required") { add("text") }
+            }
+        }
+    }
+
+    private fun memoryTools(): List<JsonObject> = listOf(
+        memoryAddTool(),
+        tool(
+            "memory_update",
+            "Change the text of an existing long-term memory item when the user explicitly asks to correct it. Use the exact id from the Long-term memory section.",
+            "id" to "Memory item id shown in the Long-term memory section",
+            "text" to "The corrected fact or preference",
+        ),
+        tool(
+            "memory_delete",
+            "Forget an existing long-term memory item when the user explicitly asks to forget it. Use the exact id from the Long-term memory section.",
+            "id" to "Memory item id shown in the Long-term memory section",
+        ),
+    )
+
+    private suspend fun doMemoryTool(name: String, args: JsonObject): Pair<String, Boolean> {
+        if (!prefs.longTermMemory) {
+            return Pair("ERROR: long-term memory is turned off in the AI settings.", false)
+        }
+        if (browser.current.isPrivate || privateChat()) {
+            return Pair(
+                "ERROR: private-tab chats never read or change long-term memory. Ask the user to use a normal tab.",
+                false,
+            )
+        }
+        if (!prefs.memoryAiWrites) {
+            return Pair("ERROR: the AI is not allowed to change memory. The user can edit it in the Memory panel.", false)
+        }
+        fun s(k: String): String = (args[k] as? JsonPrimitive)?.contentOrNull ?: ""
+        val pid = projectId()
+        return when (name) {
+            "memory_add" -> {
+                val text = s("text").trim()
+                if (text.isEmpty()) return Pair("ERROR: memory text is empty.", false)
+                if (text.length > 2000) return Pair("ERROR: memory text is too long (2000 characters at most).", false)
+                val scope = s("scope").trim().lowercase().ifBlank { if (pid != null) "project" else "global" }
+                val targetProject = when (scope) {
+                    "global" -> {
+                        if (!prefs.useGlobalMemory) {
+                            return Pair("ERROR: global memory is turned off in the AI settings.", false)
+                        }
+                        null
+                    }
+                    "project" -> {
+                        if (pid == null) {
+                            return Pair("ERROR: no project is selected for this chat. Use scope global or ask the user to open a project chat.", false)
+                        }
+                        if (!prefs.useProjectMemory) {
+                            return Pair("ERROR: project memory is turned off in the AI settings.", false)
+                        }
+                        pid
+                    }
+                    else -> return Pair("ERROR: scope must be global or project.", false)
+                }
+                val where = if (targetProject == null) {
+                    "global long-term memory"
+                } else {
+                    "memory of project \"" + (memories.project(targetProject)?.name ?: "project") + "\""
+                }
+                val ok = ui.confirm("Save this to " + where + "?\n\n" + text)
+                if (!ok) return Pair("The user did not save this to memory.", false)
+                val item = memories.addMemory(targetProject, text, chatId())
+                if (item == null) Pair("ERROR: could not save memory.", false)
+                else Pair("Saved to " + where + " (id " + item.id + ").", false)
+            }
+            "memory_update" -> {
+                val id = s("id").trim()
+                val text = s("text").trim()
+                if (id.isEmpty() || text.isEmpty()) return Pair("ERROR: id and text are required.", false)
+                if (text.length > 2000) return Pair("ERROR: memory text is too long (2000 characters at most).", false)
+                val inProject = pid?.takeIf { prefs.useProjectMemory }?.let { project ->
+                    memories.project(project)?.memory?.firstOrNull { it.id == id }
+                }
+                val inGlobal = if (prefs.useGlobalMemory) {
+                    memories.globalMemory().firstOrNull { it.id == id }
+                } else {
+                    null
+                }
+                val targetProject: String? = when {
+                    inProject != null -> pid
+                    inGlobal != null -> null
+                    else -> return Pair("ERROR: no memory item with id " + id + " in the active project or global memory.", false)
+                }
+                val old = inProject?.text ?: inGlobal?.text.orEmpty()
+                if (old == text) return Pair("That memory item already says this (id " + id + ").", false)
+                val ok = ui.confirm("Update this long-term memory item?\n\nOld: " + old + "\n\nNew: " + text)
+                if (!ok) return Pair("The user did not change the memory.", false)
+                if (!memories.updateMemory(targetProject, id, text)) {
+                    Pair("ERROR: could not update that memory item.", false)
+                } else {
+                    Pair("Updated memory item " + id + ".", false)
+                }
+            }
+            "memory_delete" -> {
+                val id = s("id").trim()
+                if (id.isEmpty()) return Pair("ERROR: id is required.", false)
+                val inProject = pid?.takeIf { prefs.useProjectMemory }?.let { project ->
+                    memories.project(project)?.memory?.firstOrNull { it.id == id }
+                }
+                val inGlobal = if (prefs.useGlobalMemory) {
+                    memories.globalMemory().firstOrNull { it.id == id }
+                } else {
+                    null
+                }
+                val targetProject: String? = when {
+                    inProject != null -> pid
+                    inGlobal != null -> null
+                    else -> return Pair("ERROR: no memory item with id " + id + " in the active project or global memory.", false)
+                }
+                val old = inProject?.text ?: inGlobal?.text.orEmpty()
+                val ok = ui.confirm("Forget this long-term memory item?\n\n" + old)
+                if (!ok) return Pair("The user did not forget the memory.", false)
+                if (!memories.deleteMemory(targetProject, id)) {
+                    Pair("ERROR: could not forget that memory item.", false)
+                } else {
+                    Pair("Forgot memory item " + id + ".", false)
+                }
+            }
+            else -> Pair("ERROR: unknown memory tool.", false)
+        }
+    }
+
     private fun systemText(): String {
         val base = store.systemPrompt?.takeIf { it.isNotBlank() } ?: DEFAULT_SYSTEM_PROMPT
         val sb = StringBuilder(base)
+        sb.append(memoryBlock())
         val values = effectiveValues()
         val names = values.filterValues { it.isNotEmpty() }.keys.sorted()
         sb.append("\n\n")
@@ -439,6 +646,7 @@ class Agent(
         val entries = hub.load(store.mcpServers.filter { it.enabled }) { ui.log(Kind.INFO, it) }
         val tools = buildJsonArray {
             for (t in browserTools()) add(t)
+            if (memoryWritable()) for (t in memoryTools()) add(t)
             for (e in entries) if (mcpPolicy(e) != ToolPolicy.BLOCK) add(mcpToolJson(e))
         }
         val alias = store.activeAlias ?: throw LlmException("Add a model in the Providers tab first.")
@@ -474,7 +682,9 @@ class Agent(
                     onReasoning = { ui.streamDelta(Kind.REASONING, it) },
                     awaitPause = { awaitPauseGate() },
                     // Keep same-turn reasoning for tool follow-ups; strip it from older turns.
-                    preserveReasoningFrom = userIdx + 1,
+                    // The request also has a system message first, so current-turn assistant
+                    // messages start at request index userIdx + 2.
+                    preserveReasoningFrom = userIdx + 2,
                 )
             } finally {
                 ui.streamEnd()
@@ -631,6 +841,7 @@ class Agent(
                     delay((secs * 1000).toLong())
                     Pair(browser.snapshot(), true)
                 }
+                "memory_add", "memory_update", "memory_delete" -> doMemoryTool(call.name, args)
                 "confirm" -> {
                     val ok = ui.confirm(s("message"))
                     Pair(if (ok) "User approved." else "User DENIED. Do not do this.", false)

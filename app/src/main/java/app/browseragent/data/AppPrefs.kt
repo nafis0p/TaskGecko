@@ -104,6 +104,25 @@ class AppPrefs(context: Context) {
     var deepThink by mutableStateOf(sp.getBoolean("deep_think", false))
         private set
 
+    /**
+     * Long-term memory for the AI. Facts are saved on this device only as separate items with
+     * stable ids. Private-tab chats never read or change memory.
+     */
+    var longTermMemory by mutableStateOf(sp.getBoolean("memory_enabled", true))
+        private set
+
+    /** True: global memory facts are included in chats (outside private tabs). */
+    var useGlobalMemory by mutableStateOf(sp.getBoolean("memory_global", true))
+        private set
+
+    /** True: a project's instructions and project memory are included in that project's chats. */
+    var useProjectMemory by mutableStateOf(sp.getBoolean("memory_project", true))
+        private set
+
+    /** True: the AI may add, update or forget memory items, after the user confirms each change. */
+    var memoryAiWrites by mutableStateOf(sp.getBoolean("memory_ai_writes", true))
+        private set
+
     /** True: while typing in the address bar, the search engine is asked for suggestions. */
     var suggestionsOn by mutableStateOf(sp.getBoolean("suggestions_on", true))
         private set
@@ -281,6 +300,26 @@ class AppPrefs(context: Context) {
     fun chooseDeepThink(on: Boolean) {
         deepThink = on
         sp.edit().putBoolean("deep_think", on).apply()
+    }
+
+    fun chooseLongTermMemory(on: Boolean) {
+        longTermMemory = on
+        sp.edit().putBoolean("memory_enabled", on).apply()
+    }
+
+    fun chooseUseGlobalMemory(on: Boolean) {
+        useGlobalMemory = on
+        sp.edit().putBoolean("memory_global", on).apply()
+    }
+
+    fun chooseUseProjectMemory(on: Boolean) {
+        useProjectMemory = on
+        sp.edit().putBoolean("memory_project", on).apply()
+    }
+
+    fun chooseMemoryAiWrites(on: Boolean) {
+        memoryAiWrites = on
+        sp.edit().putBoolean("memory_ai_writes", on).apply()
     }
 
     fun chooseSuggestions(on: Boolean) {

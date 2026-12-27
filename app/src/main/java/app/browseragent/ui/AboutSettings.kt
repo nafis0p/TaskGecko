@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.browseragent.data.ReleaseInfo
+import app.browseragent.data.UpdateLookup
 import app.browseragent.data.Updates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -121,15 +122,23 @@ internal fun AboutSettings(openUrl: (String) -> Unit) {
         update = null
         updateError = ""
         scope.launch {
-            val release = withContext(Dispatchers.IO) { Updates.fetchLatestRelease() }
-            if (release == null) {
-                updateError = "Could not check GitHub for updates. Check your internet connection and try again."
-            } else {
-                update = when (Updates.isNewerVersion(release.tag, versionName)) {
-                    true -> UpdateState.Available(release)
-                    false -> UpdateState.UpToDate(release)
-                    null -> UpdateState.Unknown(release)
+            val outcome = withContext(Dispatchers.IO) {
+                try {
+                    Updates.fetchLatestReleaseResult()
+                } catch (e: Exception) {
+                    UpdateLookup.Failed("Could not check GitHub for updates. Try again later.")
                 }
+            }
+            when (outcome) {
+                is UpdateLookup.Found -> {
+                    val release = outcome.release
+                    update = when (Updates.isNewerVersion(release.tag, versionName)) {
+                        true -> UpdateState.Available(release)
+                        false -> UpdateState.UpToDate(release)
+                        null -> UpdateState.Unknown(release)
+                    }
+                }
+                is UpdateLookup.Failed -> updateError = outcome.message
             }
             checking = false
         }

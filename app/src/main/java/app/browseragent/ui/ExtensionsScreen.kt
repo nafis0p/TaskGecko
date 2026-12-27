@@ -1,7 +1,10 @@
 package app.browseragent.ui
 
+import android.text.Html
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -14,6 +17,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +34,8 @@ import app.browseragent.browser.OfficialPlugin
 import app.browseragent.browser.OfficialPlugins
 import kotlinx.coroutines.delay
 import org.mozilla.geckoview.GeckoView
+import java.util.Locale
+import kotlin.math.roundToInt
 
 private fun usersText(n: Long): String = when {
     n >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM users", n / 1_000_000.0)
@@ -68,6 +77,149 @@ private fun describeOrigin(o: String): String =
         "Read and change your data on " + o.substringAfter("://").substringBefore('/').removePrefix("*.")
     }
 
+private fun cleanAddonHtml(raw: String): String =
+    runCatching { Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString() }
+        .getOrDefault(raw)
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
+
+private fun slugFromAmoUrl(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    return url.substringBefore('?').trimEnd('/').substringAfterLast('/')
+        .takeIf { it.isNotBlank() && it != "addon" }
+}
+
+@Composable
+private fun AddonRemoteImage(
+    url: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = url) {
+        value = Amo.loadImage(url)?.asImageBitmap()
+    }
+    val cs = MaterialTheme.colorScheme
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap!!,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        Box(modifier.background(cs.surfaceContainerHigh))
+    }
+}
+
+/** Ratings, full description and preview screenshots from Mozilla's add-on site. */
+@Composable
+private fun AddonAmoDetails(
+    addon: AmoAddon?,
+    loading: Boolean,
+    failed: Boolean,
+    fallbackDescription: String,
+    fallbackSummary: String = "",
+) {
+    val cs = MaterialTheme.colorScheme
+    if (loading) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Loading description, previews and ratings...",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+    }
+    if (addon != null) {
+        if (addon.rating > 0.0 || addon.ratingCount > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val stars = addon.rating.roundToInt().coerceIn(0, 5)
+                for (i in 1..5) {
+                    AppIcon(
+                        if (i <= stars) "star_filled" else "star",
+                        size = 16.dp,
+                        tint = if (i <= stars) cs.primary else cs.outline,
+                        fallback = if (i <= stars) "\u2605" else "\u2606",
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    String.format(Locale.US, "%.1f", addon.rating),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "(" + String.format(Locale.US, "%,d", addon.ratingCount) + " ratings)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+        val meta = listOf(
+            if (addon.users > 0L) usersText(addon.users) else "",
+            if (addon.authors.isNotBlank()) "by " + addon.authors else "",
+        ).filter { it.isNotBlank() }.joinToString("  \u00b7  ")
+        if (meta.isNotBlank()) {
+            Text(meta, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        val summary = cleanAddonHtml(addon.summary.ifBlank { fallbackSummary })
+        val description = cleanAddonHtml(addon.description.ifBlank { fallbackDescription })
+        if (summary.isNotBlank() && summary != description) {
+            Text(summary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        }
+        if (description.isNotBlank()) {
+            Text(description, style = MaterialTheme.typography.bodySmall)
+        }
+        if (addon.previews.isNotEmpty()) {
+            Text(
+                "Previews",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                for (preview in addon.previews.take(12)) {
+                    Column(Modifier.width(220.dp)) {
+                        AddonRemoteImage(
+                            preview.thumbnailUrl.ifBlank { preview.imageUrl },
+                            preview.caption.ifBlank { "Extension preview" },
+                            Modifier.fillMaxWidth().height(145.dp).clip(RoundedCornerShape(10.dp)),
+                        )
+                        if (preview.caption.isNotBlank()) {
+                            Text(
+                                cleanAddonHtml(preview.caption),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        val fallback = cleanAddonHtml(fallbackDescription.ifBlank { fallbackSummary })
+        if (fallback.isNotBlank()) {
+            Text(fallback, style = MaterialTheme.typography.bodySmall)
+        }
+        if (failed) {
+            Text(
+                "Could not load extra details (description, previews and ratings) from Mozilla Add-ons. " +
+                    "Check your connection and try again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 /** The badge that marks a plugin made by Browser Agent in Extensions. */
 @Composable
 private fun OfficialBadge() {
@@ -102,7 +254,8 @@ private fun OfficialPluginRow(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    Card(modifier.fillMaxWidth()) {
+    var info by remember { mutableStateOf(false) }
+    Card(modifier.fillMaxWidth().clickable { info = true }) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
@@ -164,6 +317,38 @@ private fun OfficialPluginRow(
                 )
             }
         }
+    }
+    if (info) {
+        AlertDialog(
+            onDismissRequest = { info = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppIcon(plugin.icon, size = 30.dp, tint = cs.primary, fallback = plugin.iconFallback)
+                    Spacer(Modifier.width(10.dp))
+                    Text(plugin.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OfficialBadge()
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Version " + plugin.version + "  \u00b7  Made by Browser Agent",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Text(plugin.description.ifBlank { "Optional plugin made by Browser Agent." })
+                    Text(
+                        "Official plugins are bundled with the app and do not come from Mozilla Add-ons.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { info = false }) { Text("Close") } },
+        )
     }
 }
 
@@ -267,7 +452,7 @@ private fun InstalledRow(item: ExtItem, browser: BrowserController, onOpenTab: (
     val action = browser.extensions.actionFor(browser.current.id, item.id)
     val actionTitle = action?.title?.trim()?.takeIf { it.isNotEmpty() }
     val privateOn = browser.extensions.allowsInPrivate(item.id)
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth().clickable { details = true }) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ExtensionActionIcon(action?.icon ?: item.icon, action, 42.dp)
@@ -409,7 +594,7 @@ private fun InstalledRow(item: ExtItem, browser: BrowserController, onOpenTab: (
     }
 }
 
-/** The version, who made it, what it may do and the links of an add-on. */
+/** The version, who made it, what it may do, plus description, previews and ratings. */
 @Composable
 private fun ExtensionDetailsDialog(
     item: ExtItem,
@@ -420,6 +605,22 @@ private fun ExtensionDetailsDialog(
     val lines = (item.origins.map { describeOrigin(it) } + item.permissions.map { describePermission(it) })
         .distinct()
     val privateOn = browser.extensions.allowsInPrivate(item.id)
+    val slug = remember(item.amoUrl) { slugFromAmoUrl(item.amoUrl) }
+    val remoteState by produceState<Pair<Boolean, AmoAddon?>>(
+        initialValue = (slug != null) to null,
+        key1 = slug,
+    ) {
+        if (slug == null) {
+            value = false to null
+            return@produceState
+        }
+        value = true to null
+        val loaded = runCatching { Amo.bySlug(slug) }.getOrNull()
+        value = false to loaded
+    }
+    val loading = remoteState.first
+    val remote = remoteState.second
+    val failed = !loading && remote == null && slug != null
     AlertDialog(
         onDismissRequest = onClose,
         title = {
@@ -453,9 +654,12 @@ private fun ExtensionDetailsDialog(
                         )
                     }
                 }
-                if (item.description.isNotBlank()) {
-                    Text(item.description)
-                }
+                AddonAmoDetails(
+                    addon = remote,
+                    loading = loading,
+                    failed = failed,
+                    fallbackDescription = item.description,
+                )
                 if (lines.isNotEmpty()) {
                     Text(
                         "Permissions",
@@ -477,7 +681,7 @@ private fun ExtensionDetailsDialog(
                         onCheckedChange = { browser.extensions.setAllowedInPrivate(item, it) },
                     )
                 }
-                val home = item.homepageUrl
+                val home = remote?.homepageUrl?.takeIf { it.isNotBlank() } ?: item.homepageUrl
                 if (!home.isNullOrBlank()) {
                     TextButton(onClick = { onClose(); browser.newTab(home); onOpenTab() }) {
                         AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
@@ -485,7 +689,8 @@ private fun ExtensionDetailsDialog(
                         Text("Open homepage")
                     }
                 }
-                val amo = item.amoUrl
+                val amo = item.amoUrl?.takeIf { it.isNotBlank() } ?: remote?.slug?.takeIf { it.isNotBlank() }
+                    ?.let { "https://addons.mozilla.org/android/addon/" + it + "/" }
                 if (!amo.isNullOrBlank()) {
                     TextButton(onClick = { onClose(); browser.newTab(amo); onOpenTab() }) {
                         AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
@@ -493,9 +698,116 @@ private fun ExtensionDetailsDialog(
                         Text("Open add-on page")
                     }
                 }
+                val reviews = remote?.reviewsUrl.orEmpty()
+                if (reviews.isNotBlank()) {
+                    TextButton(onClick = { onClose(); browser.newTab(reviews); onOpenTab() }) {
+                        AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Read reviews on Mozilla Add-ons")
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}
+
+/** Details of an add-on in Mozilla's store, with description, previews, ratings and Add. */
+@Composable
+private fun StoreAddonDetailsDialog(
+    addon: AmoAddon,
+    installed: Boolean,
+    busy: Boolean,
+    onInstall: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val slug = remember(addon.slug) { addon.slug.takeIf { it.isNotBlank() } }
+    val remoteState by produceState<Pair<Boolean, AmoAddon?>>(
+        initialValue = (slug != null) to null,
+        key1 = slug,
+    ) {
+        if (slug == null) {
+            value = false to null
+            return@produceState
+        }
+        value = true to null
+        val loaded = runCatching { Amo.bySlug(slug) }.getOrNull()
+        value = false to loaded
+    }
+    val loading = remoteState.first
+    val remote = remoteState.second
+    val failed = !loading && remote == null && slug != null
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (addon.iconUrl.isNotBlank()) {
+                    AddonRemoteImage(
+                        addon.iconUrl,
+                        null,
+                        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+                    )
+                } else {
+                    Box(
+                        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AppIcon("extension", size = 22.dp, fallback = "\ud83e\udde9")
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(addon.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val meta = listOf(
+                    if (addon.version.isNotBlank()) "Version " + addon.version else "",
+                    if (addon.users > 0L) usersText(addon.users) else "",
+                ).filter { it.isNotBlank() }.joinToString("  \u00b7  ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                AddonAmoDetails(
+                    addon = remote,
+                    loading = loading,
+                    failed = failed,
+                    fallbackDescription = addon.description,
+                    fallbackSummary = addon.summary,
+                )
+                val home = remote?.homepageUrl?.takeIf { it.isNotBlank() } ?: addon.homepageUrl
+                if (home.isNotBlank()) {
+                    Text(
+                        "Homepage: " + home,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (installed) {
+                OutlinedButton(onClick = {}, enabled = false) {
+                    AppIcon("check", size = 18.dp, fallback = "\u2713")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Added")
+                }
+            } else {
+                Button(enabled = !busy, onClick = onInstall) {
+                    AppIcon("new_tab", size = 18.dp, fallback = "+")
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (busy) "Adding..." else "Add")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
 }
 
@@ -589,6 +901,7 @@ internal fun ExtensionStoreScreen(browser: BrowserController) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<AmoAddon>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var selected by remember { mutableStateOf<AmoAddon?>(null) }
 
     LaunchedEffect(Unit) { ext.refresh() }
     LaunchedEffect(query) {
@@ -681,7 +994,11 @@ internal fun ExtensionStoreScreen(browser: BrowserController) {
             }
             items(results, key = { "amo-" + it.slug }) { a ->
                 val have = ext.isInstalled(a.guid)
-                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clickable { selected = a }
+                        .padding(vertical = 10.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(a.name, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -736,5 +1053,25 @@ internal fun ExtensionStoreScreen(browser: BrowserController) {
                 HorizontalDivider()
             }
         }
+    }
+    selected?.let { a ->
+        val have = ext.isInstalled(a.guid)
+        val currentBusy = ext.busy != null
+        StoreAddonDetailsDialog(
+            addon = a,
+            installed = have,
+            busy = currentBusy,
+            onInstall = {
+                ext.install(a.xpiUrl, a.name) { err ->
+                    Toast.makeText(
+                        ctx,
+                        if (err == null) a.name + " added" else "Could not add: " + err,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                selected = null
+            },
+            onClose = { selected = null },
+        )
     }
 }

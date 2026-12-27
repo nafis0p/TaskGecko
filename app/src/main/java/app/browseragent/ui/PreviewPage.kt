@@ -5,8 +5,11 @@ import android.graphics.BitmapFactory
 import android.text.Html
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,12 +21,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -185,9 +194,10 @@ private suspend fun fetchPreviewImage(
 }
 
 /**
- * A full-screen preview page for a link, an image or a web search of selected text. It keeps the
- * page underneath untouched; each can be opened in a new tab (private when started from a private
- * tab), this tab, or, from a normal tab, a private tab.
+ * A Chrome-like floating preview window for a link, an image or a web search of selected text.
+ * It sits above the page with a scrim, can be dragged by its header and resized from its lower
+ * right corner, and keeps the page underneath untouched. Each can be opened in a new tab (private
+ * when started from a private tab), this tab, or, from a normal tab, a private tab.
  */
 @Composable
 internal fun PreviewPage(browser: BrowserController) {
@@ -195,6 +205,7 @@ internal fun PreviewPage(browser: BrowserController) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
+    val density = LocalDensity.current
 
     BackHandler { browser.dismissPreview() }
 
@@ -264,351 +275,529 @@ internal fun PreviewPage(browser: BrowserController) {
         PreviewKind.SEARCH -> "Search link"
         PreviewKind.LINK -> "Link"
     }
+    val newTabDescription = when {
+        preview.inPrivate -> if (preview.kind == PreviewKind.IMAGE) {
+            "Open image in new private tab"
+        } else {
+            "Open in new private tab"
+        }
+        else -> if (preview.kind == PreviewKind.IMAGE) {
+            "Open image in new tab"
+        } else {
+            "Open in new tab"
+        }
+    }
+    val privateTabDescription = if (preview.kind == PreviewKind.IMAGE) {
+        "Open image in private tab"
+    } else {
+        "Open in private tab"
+    }
+    val leadingIcon = when {
+        preview.inPrivate -> "incognito"
+        preview.kind == PreviewKind.SEARCH -> "search"
+        else -> "globe"
+    }
+    val leadingFallback = when {
+        preview.inPrivate -> "\ud83d\udd76"
+        preview.kind == PreviewKind.SEARCH -> "\ud83d\udd0d"
+        else -> "\ud83c\udf10"
+    }
+    val loading = metaLoading || imageLoading
 
-    Surface(Modifier.fillMaxSize(), color = cs.background) {
-        Box(Modifier.fillMaxSize()) {
-            // Swallows taps on empty parts of the preview so they never reach the page behind it.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val containerW = maxWidth
+        val containerH = maxHeight
+        val sideMargin = 12.dp
+        val verticalMargin = 12.dp
+        val availableW = (containerW - sideMargin * 2).coerceAtLeast(1.dp)
+        val availableH = (containerH - verticalMargin * 2).coerceAtLeast(1.dp)
+        val minWindowW = minOf(280.dp, availableW)
+        val minWindowH = minOf(240.dp, availableH)
+        val defaultW = minOf(availableW, 420.dp).coerceAtLeast(minWindowW)
+        val defaultH = minOf(availableH, containerH * 0.78f).coerceAtLeast(minWindowH)
+
+        var windowW by remember(preview.id) { mutableStateOf(defaultW) }
+        var windowH by remember(preview.id) { mutableStateOf(defaultH) }
+        var offsetX by remember(preview.id) { mutableStateOf((containerW - defaultW) / 2f) }
+        var offsetY by remember(preview.id) { mutableStateOf((containerH - defaultH) / 2f) }
+
+        LaunchedEffect(preview.id, containerW, containerH) {
+            val maxWindowW = (containerW - sideMargin * 2).coerceAtLeast(1.dp)
+            val maxWindowH = (containerH - verticalMargin * 2).coerceAtLeast(1.dp)
+            val minW = minOf(280.dp, maxWindowW)
+            val minH = minOf(240.dp, maxWindowH)
+            windowW = windowW.coerceIn(minW, maxWindowW)
+            windowH = windowH.coerceIn(minH, maxWindowH)
+            offsetX = offsetX.coerceIn(0.dp, (containerW - windowW).coerceAtLeast(0.dp))
+            offsetY = offsetY.coerceIn(0.dp, (containerH - windowH).coerceAtLeast(0.dp))
+        }
+
+        // Dims the page underneath and dismisses the preview when tapped outside the window.
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Color.Black.copy(alpha = 0.48f))
+                .pointerInput(Unit) {
+                    detectTapGestures { browser.dismissPreview() }
+                },
+        )
+
+        Surface(
+            modifier = Modifier
+                .offset(x = offsetX, y = offsetY)
+                .size(width = windowW, height = windowH),
+            shape = RoundedCornerShape(18.dp),
+            color = cs.surface,
+            tonalElevation = 3.dp,
+            shadowElevation = 18.dp,
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
+        ) {
             Box(
                 Modifier
-                    .matchParentSize()
+                    .fillMaxSize()
                     .pointerInput(Unit) { detectTapGestures { } },
-            )
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { browser.dismissPreview() }) {
-                        AppIcon(
-                            "arrow-back",
-                            size = 22.dp,
-                            fallback = "\u2190",
-                            contentDescription = "Close preview",
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (preview.inPrivate) {
-                            Text(
-                                "Private tab",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.primary,
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    // Draggable floating-window header.
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .pointerInput(preview.id, containerW, containerH) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val dx = with(density) { dragAmount.x.toDp() }
+                                    val dy = with(density) { dragAmount.y.toDp() }
+                                    val maxX = (containerW - windowW).coerceAtLeast(0.dp)
+                                    val maxY = (containerH - windowH).coerceAtLeast(0.dp)
+                                    offsetX = (offsetX + dx).coerceIn(0.dp, maxX)
+                                    offsetY = (offsetY + dy).coerceIn(0.dp, maxY)
+                                }
+                            },
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(width = 34.dp, height = 4.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.outlineVariant),
                             )
                         }
-                    }
-                    if (preview.inPrivate) {
-                        AppIcon(
-                            "incognito",
-                            size = 20.dp,
-                            tint = cs.primary,
-                            fallback = "\ud83d\udd76",
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                }
-                HorizontalDivider()
-
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    when (preview.kind) {
-                        PreviewKind.LINK -> {
-                            if (imageLoading) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(170.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(cs.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(
-                                        Modifier.size(28.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                }
-                            } else if (image != null) {
-                                Image(
-                                    bitmap = image!!,
-                                    contentDescription = "Link preview image",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(cs.surfaceContainerHigh),
-                                )
-                            }
-
-                            val loaded = meta
-                            val heading = loaded?.title?.takeIf { it.isNotBlank() }
-                                ?: preview.label.takeIf { it.isNotBlank() && it != preview.url }
-                                ?: previewHost(preview.url)
-                            Text(
-                                heading,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-
-                            if (metaLoading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Text(
-                                        "Loading preview...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
-                            } else if (!isWebUrl(preview.url)) {
-                                Text(
-                                    "This link cannot be previewed here. You can still open it.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = cs.onSurfaceVariant,
-                                )
-                            } else if (loaded == null) {
-                                Text(
-                                    "Couldn't load preview details. You can still open the link.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = cs.onSurfaceVariant,
-                                )
-                            } else {
-                                if (loaded.description.isNotBlank()) {
-                                    Text(
-                                        loaded.description,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
-                                if (loaded.siteName.isNotBlank()) {
-                                    Text(
-                                        loaded.siteName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = cs.primary,
-                                    )
-                                }
-                                if (loaded.title.isBlank() && loaded.description.isBlank() &&
-                                    loaded.imageUrl.isBlank() && loaded.siteName.isBlank()
-                                ) {
-                                    Text(
-                                        "No preview details are available. You can still open the link.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (preview.inPrivate) cs.tertiaryContainer else cs.primaryContainer,
+                                    ),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 AppIcon(
-                                    "globe",
-                                    size = 16.dp,
-                                    tint = cs.onSurfaceVariant,
-                                    fallback = "\ud83c\udf10",
+                                    leadingIcon,
+                                    size = 18.dp,
+                                    tint = if (preview.inPrivate) cs.onTertiaryContainer else cs.onPrimaryContainer,
+                                    fallback = leadingFallback,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    previewHost(preview.url),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
+                                    when {
+                                        preview.inPrivate -> "Private tab"
+                                        preview.kind == PreviewKind.SEARCH -> "Search preview"
+                                        else -> previewHost(preview.url)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (preview.inPrivate) cs.primary else cs.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            PreviewUrlCard(preview.url)
+                            IconButton(onClick = { openNewTab(preview.inPrivate) }) {
+                                AppIcon(
+                                    "new_tab",
+                                    size = 20.dp,
+                                    tint = cs.primary,
+                                    fallback = "+",
+                                    contentDescription = newTabDescription,
+                                )
+                            }
+                            if (!preview.inPrivate) {
+                                IconButton(onClick = { openNewTab(true) }) {
+                                    AppIcon(
+                                        "incognito",
+                                        size = 20.dp,
+                                        fallback = "\ud83d\udd76",
+                                        contentDescription = privateTabDescription,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { browser.dismissPreview() }) {
+                                AppIcon(
+                                    "close",
+                                    size = 20.dp,
+                                    fallback = "\u2715",
+                                    contentDescription = "Close preview",
+                                )
+                            }
                         }
+                    }
+                    HorizontalDivider()
 
-                        PreviewKind.IMAGE -> {
-                            val imageTitle = preview.label
-                                .takeIf { it.isNotBlank() && it != preview.url && !isWebUrl(it) }
-                                ?: previewHost(preview.url)
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 220.dp, max = 420.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(cs.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center,
-                            ) {
+                    // Thin load progress line under the header (height is kept so nothing jumps).
+                    Box(Modifier.fillMaxWidth().height(2.dp)) {
+                        if (loading) {
+                            LinearProgressIndicator(Modifier.fillMaxSize())
+                        }
+                    }
+
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        when (preview.kind) {
+                            PreviewKind.LINK -> {
                                 if (imageLoading) {
-                                    CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 2.dp)
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(150.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cs.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            Modifier.size(28.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
                                 } else if (image != null) {
                                     Image(
                                         bitmap = image!!,
-                                        contentDescription = imageTitle,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize(),
+                                        contentDescription = "Link preview image",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 9f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cs.surfaceContainerHigh),
+                                    )
+                                }
+
+                                val loaded = meta
+                                val heading = loaded?.title?.takeIf { it.isNotBlank() }
+                                    ?: preview.label.takeIf { it.isNotBlank() && it != preview.url }
+                                    ?: previewHost(preview.url)
+                                Text(
+                                    heading,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+
+                                if (metaLoading) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            "Loading preview...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                } else if (!isWebUrl(preview.url)) {
+                                    Text(
+                                        "This link cannot be previewed here. You can still open it.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                } else if (loaded == null) {
+                                    Text(
+                                        "Couldn't load preview details. You can still open the link.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = cs.onSurfaceVariant,
                                     )
                                 } else {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        AppIcon(
-                                            "eye-slashed",
-                                            size = 32.dp,
-                                            tint = cs.onSurfaceVariant,
-                                            fallback = "\ud83d\udc41",
-                                        )
-                                        Spacer(Modifier.height(8.dp))
+                                    if (loaded.description.isNotBlank()) {
                                         Text(
-                                            "Could not load this image",
+                                            loaded.description,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (loaded.siteName.isNotBlank()) {
+                                        Text(
+                                            loaded.siteName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = cs.primary,
+                                        )
+                                    }
+                                    if (loaded.title.isBlank() && loaded.description.isBlank() &&
+                                        loaded.imageUrl.isBlank() && loaded.siteName.isBlank()
+                                    ) {
+                                        Text(
+                                            "No preview details are available. You can still open the link.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = cs.onSurfaceVariant,
                                         )
                                     }
                                 }
-                            }
-                            Text(
-                                imageTitle,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                AppIcon(
-                                    "globe",
-                                    size = 16.dp,
-                                    tint = cs.onSurfaceVariant,
-                                    fallback = "\ud83c\udf10",
-                                )
-                                Text(
-                                    previewHost(preview.url),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            PreviewUrlCard(preview.url)
-                        }
 
-                        PreviewKind.SEARCH -> {
-                            Box(
-                                Modifier.fillMaxWidth().padding(top = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
-                                        .background(cs.primaryContainer),
-                                    contentAlignment = Alignment.Center,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     AppIcon(
-                                        "search",
-                                        size = 32.dp,
-                                        tint = cs.onPrimaryContainer,
-                                        fallback = "\ud83d\udd0d",
+                                        "globe",
+                                        size = 16.dp,
+                                        tint = cs.onSurfaceVariant,
+                                        fallback = "\ud83c\udf10",
                                     )
-                                }
-                            }
-                            Text(
-                                "Search the web",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = cs.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(Modifier.padding(16.dp)) {
                                     Text(
-                                        "Search query",
+                                        previewHost(preview.url),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = cs.onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        preview.query,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                PreviewUrlCard(preview.url)
                             }
+
+                            PreviewKind.IMAGE -> {
+                                val imageTitle = preview.label
+                                    .takeIf { it.isNotBlank() && it != preview.url && !isWebUrl(it) }
+                                    ?: previewHost(preview.url)
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 180.dp, max = 280.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(cs.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (imageLoading) {
+                                        CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 2.dp)
+                                    } else if (image != null) {
+                                        Image(
+                                            bitmap = image!!,
+                                            contentDescription = imageTitle,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            AppIcon(
+                                                "eye-slashed",
+                                                size = 32.dp,
+                                                tint = cs.onSurfaceVariant,
+                                                fallback = "\ud83d\udc41",
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                "Could not load this image",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = cs.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    imageTitle,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AppIcon(
+                                        "globe",
+                                        size = 16.dp,
+                                        tint = cs.onSurfaceVariant,
+                                        fallback = "\ud83c\udf10",
+                                    )
+                                    Text(
+                                        previewHost(preview.url),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                PreviewUrlCard(preview.url)
+                            }
+
+                            PreviewKind.SEARCH -> {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(cs.primaryContainer),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AppIcon(
+                                            "search",
+                                            size = 26.dp,
+                                            tint = cs.onPrimaryContainer,
+                                            fallback = "\ud83d\udd0d",
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "Search the web",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cs.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Text(
+                                            "Search query",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            preview.query,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "Search with " + previewHost(preview.url),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                PreviewUrlCard(preview.url)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+                    // Labeled actions: open here, copy and (for images) save.
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Button(
+                            onClick = { openHere() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                "Search with " + previewHost(preview.url),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurfaceVariant,
+                                if (preview.kind == PreviewKind.IMAGE) "View image in this tab"
+                                else "Open in this tab",
                             )
-                            PreviewUrlCard(preview.url)
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(end = 26.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(
+                                onClick = { copy(preview.url, copyWhat) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                AppIcon("copy", size = 16.dp, fallback = "\ud83d\udccb")
+                                Spacer(Modifier.width(6.dp))
+                                Text(copyLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (preview.kind == PreviewKind.IMAGE) {
+                                TextButton(
+                                    onClick = {
+                                        saveImage(ctx, browser, preview.url)
+                                        Toast.makeText(ctx, "Saving the image", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    AppIcon("download", size = 16.dp, fallback = "\u2193")
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Save image", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                     }
                 }
 
-                HorizontalDivider()
-                Column(
+                // Lower-right resize handle.
+                Box(
                     Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { openNewTab(preview.inPrivate) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        AppIcon("new_tab", size = 18.dp, fallback = "+")
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (preview.inPrivate) "Open in new private tab" else "Open in new tab")
-                    }
-                    OutlinedButton(
-                        onClick = { openHere() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (preview.kind == PreviewKind.IMAGE) "View image in this tab" else "Open in this tab")
-                    }
-                    if (!preview.inPrivate) {
-                        OutlinedButton(
-                            onClick = { openNewTab(true) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            AppIcon("incognito", size = 18.dp, fallback = "\ud83d\udd76")
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (preview.kind == PreviewKind.IMAGE) "Open image in private tab" else "Open in private tab")
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = { copy(preview.url, copyWhat) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            AppIcon("copy", size = 16.dp, fallback = "\ud83d\udccb")
-                            Spacer(Modifier.width(6.dp))
-                            Text(copyLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (preview.kind == PreviewKind.IMAGE) {
-                            TextButton(
-                                onClick = {
-                                    saveImage(ctx, browser, preview.url)
-                                    Toast.makeText(ctx, "Saving the image", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                AppIcon("download", size = 16.dp, fallback = "\u2193")
-                                Spacer(Modifier.width(6.dp))
-                                Text("Save image", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        .align(Alignment.BottomEnd)
+                        .size(34.dp)
+                        .semantics { contentDescription = "Resize preview" }
+                        .pointerInput(preview.id, containerW, containerH) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val dx = with(density) { dragAmount.x.toDp() }
+                                val dy = with(density) { dragAmount.y.toDp() }
+                                val maxWindowW = (containerW - sideMargin * 2).coerceAtLeast(1.dp)
+                                val maxWindowH = (containerH - verticalMargin * 2).coerceAtLeast(1.dp)
+                                val minW = minOf(280.dp, maxWindowW)
+                                val minH = minOf(240.dp, maxWindowH)
+                                windowW = (windowW + dx).coerceIn(minW, maxWindowW)
+                                windowH = (windowH + dy).coerceIn(minH, maxWindowH)
+                                val maxX = (containerW - windowW).coerceAtLeast(0.dp)
+                                val maxY = (containerH - windowH).coerceAtLeast(0.dp)
+                                offsetX = offsetX.coerceIn(0.dp, maxX)
+                                offsetY = offsetY.coerceIn(0.dp, maxY)
                             }
+                        },
+                ) {
+                    val gripColor = cs.outline
+                    Canvas(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 5.dp, bottom = 5.dp)
+                            .size(16.dp),
+                    ) {
+                        val stroke = 1.5.dp.toPx()
+                        val w = size.width
+                        val h = size.height
+                        for (i in 1..3) {
+                            val step = w * (i / 4f)
+                            drawLine(
+                                color = gripColor,
+                                start = Offset(w - step, h),
+                                end = Offset(w, h - step),
+                                strokeWidth = stroke,
+                                cap = StrokeCap.Round,
+                            )
                         }
                     }
                 }

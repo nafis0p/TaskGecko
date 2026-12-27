@@ -1,6 +1,7 @@
 package app.browseragent.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +34,8 @@ import app.browseragent.agent.Kind
 import app.browseragent.agent.PdfHub
 import app.browseragent.agent.VideoHub
 
+private enum class AiSheet { HISTORY, PROJECTS, MEMORY }
+
 @Composable
 internal fun AiPanel(
     vm: AgentViewModel,
@@ -54,6 +57,9 @@ internal fun AiPanel(
     }
     var menuOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<AiSheet?>(null) }
+    BackHandler(enabled = sheet != null) { sheet = null }
     // Index of the message that is being edited (-1: none) and its text.
     var editing by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
@@ -124,16 +130,49 @@ internal fun AiPanel(
                         .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cs.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AppIcon("sparkles", size = 20.dp, tint = cs.onPrimary, fallback = "\u2726")
+                    Box {
+                        IconButton(onClick = { drawerOpen = true }) {
+                            AppIcon(
+                                "menu",
+                                size = 22.dp,
+                                fallback = "\u2630",
+                                contentDescription = "AI chat menu",
+                            )
+                        }
+                        DropdownMenu(expanded = drawerOpen, onDismissRequest = { drawerOpen = false }) {
+                            MenuRow("New chat", icon = "new_chat", iconFallback = "+") {
+                                drawerOpen = false
+                                editing = -1
+                                sheet = null
+                                vm.newChat()
+                            }
+                            MenuRow("Chat history", icon = "chat_history", iconFallback = "\ud83d\udcac") {
+                                drawerOpen = false
+                                editing = -1
+                                sheet = AiSheet.HISTORY
+                            }
+                            MenuRow("Projects", icon = "folder", iconFallback = "\ud83d\udcc1") {
+                                drawerOpen = false
+                                editing = -1
+                                sheet = AiSheet.PROJECTS
+                            }
+                            MenuRow("Long-term memory", icon = "save", iconFallback = "\ud83e\udde0") {
+                                drawerOpen = false
+                                editing = -1
+                                sheet = AiSheet.MEMORY
+                            }
+                            HorizontalDivider()
+                            MenuRow(
+                                "Share my activity with AI",
+                                checked = vm.prefs.shareActivity,
+                                icon = "share",
+                                iconFallback = "\u2197",
+                            ) {
+                                drawerOpen = false
+                                vm.prefs.chooseShareActivity(!vm.prefs.shareActivity)
+                            }
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             "AI chat",
@@ -148,8 +187,12 @@ internal fun AiPanel(
                                     .padding(horizontal = 3.dp, vertical = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val projectName = vm.currentProjectId?.let { id ->
+                                    vm.memories.project(id)?.name
+                                }
                                 Text(
-                                    vm.activeAlias ?: "No model",
+                                    (vm.activeAlias ?: "No model") +
+                                        (if (projectName != null) "  \u00b7  " + projectName else ""),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = cs.primary,
                                     maxLines = 1,
@@ -195,6 +238,7 @@ internal fun AiPanel(
                             MenuRow("New chat", icon = "new_chat") {
                                 moreOpen = false
                                 editing = -1
+                                sheet = null
                                 vm.newChat()
                             }
                             MenuRow(
@@ -219,6 +263,22 @@ internal fun AiPanel(
                 }
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
 
+                if (sheet != null) {
+                    when (sheet) {
+                        AiSheet.HISTORY -> AiChatHistorySheet(
+                            vm = vm,
+                            onBack = { sheet = null },
+                            onOpened = { sheet = null; editing = -1 },
+                        )
+                        AiSheet.PROJECTS -> AiProjectsSheet(
+                            vm = vm,
+                            onBack = { sheet = null },
+                            onCloseSheet = { sheet = null; editing = -1 },
+                        )
+                        AiSheet.MEMORY -> AiMemorySheet(vm, onBack = { sheet = null })
+                        null -> {}
+                    }
+                } else {
                 // What the conversation is about, so the chosen video or PDF stays visible while
                 // the AI works and after it answers. It can be cleared here.
                 val video = VideoHub.current
@@ -322,13 +382,21 @@ internal fun AiPanel(
                                     is ChatItem.Steps -> {
                                         val isLast = g === groups.last()
                                         val open = opened[g.start] ?: (isLast && vm.running)
-                                        StepsGroup(g.lines, open) { opened[g.start] = !open }
+                                        val active = isLast && vm.running && !vm.streaming
+                                        StepsGroup(g.lines, open, active, vm.paused) {
+                                            opened[g.start] = !open
+                                        }
                                     }
                                 }
                             }
                             if (vm.streaming) {
                                 item(key = "streaming-reply") {
-                                    StreamingReply(vm.streamingReasoning, vm.streamingText, vm.paused)
+                                    StreamingReply(
+                                        vm.streamingReasoning,
+                                        vm.streamingText,
+                                        vm.paused,
+                                        vm.deepThinkOn,
+                                    )
                                 }
                             }
                             item {
@@ -360,59 +428,42 @@ internal fun AiPanel(
                         border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
                         tonalElevation = 1.dp,
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            OutlinedTextField(
-                                value = input,
-                                onValueChange = { input = it },
-                                modifier = Modifier.weight(1f),
-                                placeholder = {
-                                    Text(
-                                        "Ask or tell the AI what to do",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                maxLines = 4,
-                                shape = RoundedCornerShape(20.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color.Transparent,
-                                    unfocusedBorderColor = Color.Transparent,
-                                ),
-                            )
-                            Spacer(Modifier.width(4.dp))
+                        Column(Modifier.fillMaxWidth()) {
                             val thinkOn = vm.deepThinkOn
                             val thinkSupported = vm.deepThinkSupported
-                            Surface(
-                                modifier = Modifier.size(40.dp),
-                                shape = CircleShape,
-                                color = if (thinkOn) cs.primaryContainer else Color.Transparent,
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        !thinkSupported -> cs.outlineVariant.copy(alpha = 0.25f)
-                                        thinkOn -> cs.primary.copy(alpha = 0.55f)
-                                        else -> cs.outlineVariant.copy(alpha = 0.55f)
-                                    },
-                                ),
+                            val chipTint = when {
+                                !thinkSupported -> cs.onSurfaceVariant.copy(alpha = 0.5f)
+                                thinkOn -> cs.primary
+                                else -> cs.onSurfaceVariant
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, top = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                IconButton(
-                                    onClick = { vm.toggleDeepThink() },
-                                    enabled = thinkSupported,
-                                    modifier = Modifier.fillMaxSize(),
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (thinkOn) cs.primaryContainer else Color.Transparent)
+                                        .border(
+                                            1.dp,
+                                            when {
+                                                !thinkSupported -> cs.outlineVariant.copy(alpha = 0.35f)
+                                                thinkOn -> cs.primary.copy(alpha = 0.6f)
+                                                else -> cs.outlineVariant.copy(alpha = 0.65f)
+                                            },
+                                            RoundedCornerShape(50),
+                                        )
+                                        .clickable(
+                                            enabled = thinkSupported,
+                                            onClickLabel = if (thinkOn) "Turn DeepThink off" else "Turn DeepThink on",
+                                        ) { vm.toggleDeepThink() }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     AppIcon(
                                         "deepthink",
-                                        size = 20.dp,
-                                        tint = when {
-                                            !thinkSupported -> cs.onSurfaceVariant.copy(alpha = 0.35f)
-                                            thinkOn -> cs.primary
-                                            else -> cs.onSurfaceVariant
-                                        },
+                                        size = 15.dp,
+                                        tint = chipTint,
                                         fallback = "\u25c7",
                                         contentDescription = when {
                                             !thinkSupported -> "DeepThink is not supported by this model"
@@ -420,39 +471,99 @@ internal fun AiPanel(
                                             else -> "DeepThink off"
                                         },
                                     )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        "DeepThink",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (thinkOn) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = chipTint,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (thinkOn) cs.primary.copy(alpha = 0.18f)
+                                            else cs.onSurfaceVariant.copy(alpha = 0.12f),
+                                    ) {
+                                        Text(
+                                            if (thinkOn) "On" else "Off",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = chipTint,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
                                 }
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            if (vm.running) {
-                                Button(
-                                    onClick = { vm.stop() },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                ) {
-                                    AppIcon("close", size = 16.dp, fallback = "\u25a0")
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Stop")
-                                }
-                            } else {
-                                Button(
-                                    onClick = {
-                                        if (input.isNotBlank()) {
-                                            vm.send(input.trim())
-                                            input = ""
-                                        }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    when {
+                                        !thinkSupported -> "Not supported by this model"
+                                        thinkOn -> "Reasoning appears in its own card"
+                                        else -> "Ask the model to think deeper"
                                     },
-                                    enabled = input.isNotBlank(),
-                                    shape = CircleShape,
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.size(44.dp),
-                                ) {
-                                    AppIcon("arrow-forward", size = 20.dp, fallback = "\u27a4", contentDescription = "Send")
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                OutlinedTextField(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = {
+                                        Text(
+                                            "Ask or tell the AI what to do",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        focusedBorderColor = Color.Transparent,
+                                        unfocusedBorderColor = Color.Transparent,
+                                    ),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                if (vm.running) {
+                                    Button(
+                                        onClick = { vm.stop() },
+                                        shape = RoundedCornerShape(20.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        AppIcon("close", size = 16.dp, fallback = "\u25a0")
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            if (input.isNotBlank()) {
+                                                vm.send(input.trim())
+                                                input = ""
+                                            }
+                                        },
+                                        enabled = input.isNotBlank(),
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(0.dp),
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
+                                        AppIcon("arrow-forward", size = 20.dp, fallback = "\u27a4", contentDescription = "Send")
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
+                }
                 if (!atBottom) AiPanelResizeGrip(atBottom, onResize)
             }
         }

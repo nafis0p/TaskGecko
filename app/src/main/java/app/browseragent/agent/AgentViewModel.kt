@@ -13,7 +13,10 @@ import app.browseragent.browser.BrowserController
 import app.browseragent.data.AppPrefs
 import app.browseragent.data.Chat
 import app.browseragent.data.ChatEntry
+import app.browseragent.data.ChatProject
 import app.browseragent.data.ChatStore
+import app.browseragent.data.MemoryItem
+import app.browseragent.data.MemoryStore
 import app.browseragent.data.HistoryStore
 import app.browseragent.data.ModelAlias
 import app.browseragent.data.Provider
@@ -35,6 +38,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     val store = Store(app)
     val history = HistoryStore(app)
     val chats = ChatStore(app)
+    val memories = MemoryStore(app)
 
     /** Interface and privacy preferences (one shared instance for the whole app). */
     val prefs = AppPrefs(app)
@@ -60,6 +64,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     private var chatCreated = System.currentTimeMillis()
     private var pendingContext: String? = null
     private var chatPrivate = false
+
+    /** True when the open chat belongs to a private tab: it is never saved, filed or given memory. */
+    val currentChatIsPrivate: Boolean
+        get() = chatPrivate
+
+    /** Project folder of the current chat, or null for an unfiled chat. */
+    var currentProjectId by mutableStateOf<String?>(null)
+        private set
 
     // Identifies the current run/chat so a stopped run cannot add entries to a newly opened chat.
     private var runGen = 0
@@ -147,7 +159,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
             browser = b
             b.searchTemplate = store.searchTemplate()
             b.onPageLoaded = { url, title -> history.record(url, title) }
-            val a = Agent(router, b, hub, store, this, prefs)
+            val a = Agent(
+                router = router,
+                browser = b,
+                hub = hub,
+                store = store,
+                ui = this,
+                prefs = prefs,
+                memories = memories,
+                projectId = { currentProjectId },
+                chatId = { if (chatPrivate) "" else chatId },
+                privateChat = { chatPrivate },
+            )
             agent = a
             orchestrator = Orchestrator(
                 router,
@@ -224,6 +247,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
                 created = chatCreated,
                 updated = System.currentTimeMillis(),
                 entries = entries.takeLast(400).map { ChatEntry(it.kind.name, it.text) },
+                projectId = currentProjectId,
             ),
         )
     }
@@ -237,7 +261,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
                 (if (it.kind == Kind.USER) "User: " else "Assistant: ") + it.text.take(500)
             }
 
-    private fun startFreshChat(privateTab: Boolean = inPrivateTab()) {
+    private fun startFreshChat(
+        privateTab: Boolean = inPrivateTab(),
+        projectId: String? = currentProjectId,
+    ) {
         runGen++
         agent?.reset()
         entries.clear()
@@ -250,6 +277,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         chatCreated = System.currentTimeMillis()
         pendingContext = null
         chatPrivate = privateTab
+        // Private chats are never filed in a saved project and never touch project memory.
+        currentProjectId = if (privateTab) null else projectId?.takeIf { memories.project(it) != null }
     }
 
     /**
@@ -391,7 +420,36 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     fun newChat() {
         stop()
         persistChat()
-        startFreshChat(inPrivateTab())
+        startFreshChat(inPrivateTab(), currentProjectId)
+    }
+
+    /** Starts a fresh chat filed in the given project (or unfiled when projectId is null). */
+    fun newChatInProject(projectId: String?) {
+        stop()
+        persistChat()
+        startFreshChat(inPrivateTab(), projectId)
+    }
+
+    /** Files the current normal chat in a project (or unfiled when projectId is null). */
+    fun moveCurrentChatToProject(projectId: String?) {
+        if (chatPrivate) return
+        currentProjectId = projectId?.takeIf { memories.project(it) != null }
+        if (entries.isNotEmpty()) persistChat()
+    }
+
+    /** Files any saved chat in a project (or unfiles it) from the chat history. */
+    fun moveChatToProject(id: String, projectId: String?) {
+        val target = projectId?.takeIf { memories.project(it) != null }
+        if (id == chatId && !chatPrivate) {
+            currentProjectId = target
+            if (entries.isNotEmpty()) persistChat()
+            return
+        }
+        val index = chats.chats.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val updated = chats.chats[index].copy(projectId = target)
+        if (updated == chats.chats[index]) return
+        chats.upsert(updated)
     }
 
     fun openChat(c: Chat) {
@@ -409,6 +467,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         chatId = c.id
         chatCreated = c.created
         chatPrivate = inPrivateTab()
+        currentProjectId = if (chatPrivate) null else c.projectId?.takeIf { memories.project(it) != null }
         agent?.reset()
         VideoHub.clear()
         PdfHub.clear()
@@ -419,9 +478,45 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         chats.delete(id)
         if (id == chatId) {
             stop()
-            startFreshChat(inPrivateTab())
+            startFreshChat(inPrivateTab(), currentProjectId)
         }
     }
+
+    // ---------------------------------------------------------------- projects and memory
+
+    fun addProject(name: String, instructions: String): ChatProject? =
+        memories.addProject(name, instructions)
+
+    fun updateProject(id: String, name: String, instructions: String) {
+        memories.updateProject(id, name, instructions)
+    }
+
+    fun deleteProject(id: String) {
+        memories.deleteProject(id)
+        chats.clearProject(id)
+        if (currentProjectId == id) {
+            currentProjectId = null
+            if (!chatPrivate && entries.isNotEmpty()) persistChat()
+        }
+    }
+
+    fun clearAllProjectsAndMemories() {
+        memories.clearAll()
+        chats.clearAllProjects()
+        if (currentProjectId != null) {
+            currentProjectId = null
+            if (!chatPrivate && entries.isNotEmpty()) persistChat()
+        }
+    }
+
+    fun addMemory(projectId: String?, text: String): MemoryItem? =
+        memories.addMemory(projectId, text)
+
+    fun updateMemory(projectId: String?, id: String, text: String): Boolean =
+        memories.updateMemory(projectId, id, text)
+
+    fun deleteMemory(projectId: String?, id: String): Boolean =
+        memories.deleteMemory(projectId, id)
 
     // ---------------------------------------------------------------- settings
 

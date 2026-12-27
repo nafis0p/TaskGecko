@@ -58,13 +58,64 @@ fun AiPrivacyScreen(vm: AgentViewModel) {
             SettingsSwitchRow(
                 title = "DeepThink",
                 subtitle = "On: models that support thinking are asked to reason more deeply, and their reasoning is shown " +
-                    "in a separate collapsible section. Models and providers that do not support it ignore this safely. " +
-                    "Earlier reasoning is never sent back in later messages.",
+                    "in a separate collapsible card while it streams and after the answer. Models and providers that " +
+                    "do not support it ignore this safely. Same-turn reasoning is sent back only to providers that " +
+                    "accept it; earlier reasoning is never sent in later messages.",
                 checked = p.deepThink,
                 onChange = { p.chooseDeepThink(it) },
                 icon = "deepthink",
                 fallback = "\u25c7",
             )
+        }
+
+        SettingsSection(
+            "Long-term memory",
+            "Facts the AI remembers across chats, saved on this device only. Use the hamburger menu in the " +
+                "AI chat to manage chat history, projects and memory.",
+            "save",
+            "\ud83e\udde0",
+        ) {
+            SettingsSwitchRow(
+                title = "Long-term memory",
+                subtitle = "Off: global and project memory are neither sent to the AI nor changed by it. " +
+                    "Existing items are kept. Private-tab chats never read or change memory in either case.",
+                checked = p.longTermMemory,
+                onChange = { p.chooseLongTermMemory(it) },
+                icon = "save",
+                fallback = "\ud83e\udde0",
+            )
+            if (p.longTermMemory) {
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Use global memory",
+                    subtitle = "Include global facts and preferences in normal-tab chats.",
+                    checked = p.useGlobalMemory,
+                    onChange = { p.chooseUseGlobalMemory(it) },
+                    icon = "globe",
+                    fallback = "\ud83c\udf10",
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Use project memory",
+                    subtitle = "Include a project's instructions and project memory in chats filed in that project.",
+                    checked = p.useProjectMemory,
+                    onChange = { p.chooseUseProjectMemory(it) },
+                    icon = "folder",
+                    fallback = "\ud83d\udcc1",
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Let the AI update memory",
+                    subtitle = "On: when you explicitly ask the AI to remember, change or forget something, it can " +
+                        "use memory tools; the app asks you to confirm every change. Off: you edit memory only " +
+                        "by hand. The AI never summarizes chats into memory on its own, so editing or resending " +
+                        "an older message does not leave hidden stale facts behind.",
+                    checked = p.memoryAiWrites,
+                    onChange = { p.chooseMemoryAiWrites(it) },
+                    icon = "edit",
+                    fallback = "\u270e",
+                )
+            }
         }
 
         SettingsSection(

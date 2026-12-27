@@ -1,5 +1,10 @@
 package app.browseragent.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.browseragent.agent.Kind
 import app.browseragent.agent.LogEntry
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 // The building blocks of the AI chat: bubbles, the steps accordion, the empty state and the
 // edit box. The panel itself is in AiPanel.kt.
@@ -66,61 +74,277 @@ internal fun groupEntries(entries: List<LogEntry>): List<ChatItem> {
     return out
 }
 
-/** Collapsible list of what the agent did (like the steps shown in the Claude app). */
+private val TOOL_LABELS = mapOf(
+    "navigate" to "Open page",
+    "snapshot" to "Read page",
+    "click" to "Click",
+    "fill" to "Fill field",
+    "select_option" to "Select option",
+    "press_enter" to "Press Enter",
+    "scroll" to "Scroll",
+    "go_back" to "Go back",
+    "list_tabs" to "List tabs",
+    "open_tab" to "Open tab",
+    "switch_tab" to "Switch tab",
+    "close_tab" to "Close tab",
+    "video_info" to "Video info",
+    "video_search" to "Search video",
+    "video_skim" to "Skim video",
+    "video_read" to "Read video",
+    "pdf_info" to "PDF info",
+    "pdf_search" to "Search PDF",
+    "pdf_read" to "Read PDF",
+    "wait" to "Wait",
+    "confirm" to "Ask for approval",
+)
+
+private class ToolStep(
+    val label: String,
+    val detail: String,
+    val icon: String,
+    val fallback: String,
+)
+
+private fun toolLabel(name: String): String =
+    TOOL_LABELS[name] ?: name.replace('_', ' ').replace('.', ' ').trim()
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+private fun formatToolArgs(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+    if (obj != null) {
+        return obj.entries.joinToString(" \u00b7 ") { (k, v) ->
+            val value = (when (v) {
+                is JsonPrimitive -> v.content
+                else -> v.toString()
+            }).replace('\n', ' ').trim()
+            val label = k.replace('_', ' ')
+            if (value.isEmpty()) label else label + ": " + value.take(90)
+        }
+    }
+    return trimmed.removeSurrounding("{", "}").replace("\"", "").replace(",", " \u00b7 ").take(110)
+}
+
+private fun parseToolStep(text: String): ToolStep {
+    val open = text.indexOf('(')
+    val name = if (open > 0) text.substring(0, open).trim() else text.trim()
+    val rawArgs = if (open > 0) text.substring(open + 1).removeSuffix(")") else ""
+    val icon = when {
+        name == "navigate" || name == "open_tab" || name == "switch_tab" -> "globe" to "\ud83c\udf10"
+        name == "snapshot" -> "search_in_page" to "\ud83d\udd0d"
+        name == "click" || name == "press_enter" -> "arrow-forward" to "\u27a4"
+        name == "fill" || name == "select_option" -> "edit" to "\u270e"
+        name == "scroll" -> "chevron-down" to "\u25be"
+        name == "go_back" -> "arrow-back" to "\u2190"
+        name == "list_tabs" || name == "close_tab" -> "tabs" to "\u25a4"
+        name.startsWith("video_") -> "video" to "\u25b6"
+        name.startsWith("pdf_") -> "pdf" to "\u25a4"
+        name == "wait" -> "pause" to "\u23f8"
+        name == "confirm" -> "warning" to "\u26a0"
+        else -> "sparkles" to "\u2726"
+    }
+    return ToolStep(toolLabel(name), formatToolArgs(rawArgs), icon.first, icon.second)
+}
+
+/** Collapsible list of what the agent did, with per-step status and readable tool details. */
 @Composable
-internal fun StepsGroup(lines: List<LogEntry>, expanded: Boolean, onToggle: () -> Unit) {
+internal fun StepsGroup(
+    lines: List<LogEntry>,
+    expanded: Boolean,
+    active: Boolean = false,
+    paused: Boolean = false,
+    onToggle: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    val actions = lines.count { it.kind == Kind.TOOL }
-    val last = lines.lastOrNull { it.kind == Kind.TOOL }?.text?.substringBefore('(')
-        ?: lines.last().text.take(40)
+    val toolLines = lines.filter { it.kind == Kind.TOOL }
+    val actions = toolLines.size
+    val latest = toolLines.lastOrNull()?.let { parseToolStep(it.text) }
+    val summary = latest?.let { step ->
+        if (step.detail.isBlank()) step.label else step.label + " \u00b7 " + step.detail
+    } ?: lines.lastOrNull()?.text?.take(60).orEmpty()
+    val lastToolIndex = lines.indexOfLast { it.kind == Kind.TOOL }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainerHigh.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) cs.primaryContainer.copy(alpha = 0.25f)
+            else cs.surfaceContainerHigh.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, (if (active) cs.primary else cs.outlineVariant).copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.clickable(onClick = onToggle).padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = CircleShape, color = cs.primary.copy(alpha = 0.12f)) {
-                    AppIcon(
-                        if (expanded) "chevron-down" else "chevron-right",
-                        size = 16.dp,
-                        tint = cs.primary,
-                        fallback = if (expanded) "\u25be" else "\u25b8",
-                        modifier = Modifier.padding(3.dp),
-                    )
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = if (expanded) "Hide details" else "Show details", onClick = onToggle)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(shape = CircleShape, color = cs.primary.copy(alpha = 0.13f)) {
+                    if (active && paused) {
+                        AppIcon(
+                            "pause",
+                            size = 15.dp,
+                            tint = cs.primary,
+                            fallback = "\u23f8",
+                            modifier = Modifier.padding(4.dp),
+                        )
+                    } else if (active) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.padding(5.dp).size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = cs.primary,
+                        )
+                    } else {
+                        AppIcon(
+                            "sparkles",
+                            size = 15.dp,
+                            tint = cs.primary,
+                            fallback = "\u2726",
+                            modifier = Modifier.padding(4.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    if (actions == 0) "Details" else actions.toString() + (if (actions == 1) " step" else " steps"),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (!expanded) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        last,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (actions == 0) "Details"
+                            else actions.toString() + (if (actions == 1) " step" else " steps"),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (active) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(shape = RoundedCornerShape(50), color = cs.primary.copy(alpha = 0.14f)) {
+                                Text(
+                                    if (paused) "Paused" else "Working",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (!expanded && summary.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+                AppIcon(
+                    if (expanded) "chevron-up" else "chevron-down",
+                    size = 16.dp,
+                    tint = cs.onSurfaceVariant,
+                    fallback = if (expanded) "\u2303" else "\u2304",
+                    contentDescription = if (expanded) "Hide details" else "Show details",
+                )
             }
-            if (expanded) {
-                Spacer(Modifier.height(8.dp))
-                for (l in lines) {
-                    Text(
-                        (if (l.kind == Kind.TOOL) "\u203a " else "\u2022 ") + l.text,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 1.5.dp),
-                    )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+                    Spacer(Modifier.height(6.dp))
+                    for ((index, l) in lines.withIndex()) {
+                        if (l.kind == Kind.TOOL) {
+                            ToolStepRow(parseToolStep(l.text), active && index == lastToolIndex, paused)
+                        } else {
+                            InfoStepRow(l.text)
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolStepRow(step: ToolStep, active: Boolean, paused: Boolean = false) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(9.dp),
+            color = if (active) cs.primary.copy(alpha = 0.16f) else cs.surfaceContainerHighest.copy(alpha = 0.8f),
+        ) {
+            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                if (active && paused) {
+                    AppIcon("pause", size = 14.dp, tint = cs.primary, fallback = "\u23f8")
+                } else if (active) {
+                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = cs.primary)
+                } else {
+                    AppIcon(step.icon, size = 14.dp, tint = cs.primary, fallback = step.fallback)
+                }
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    step.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                )
+                Spacer(Modifier.weight(1f))
+                if (active) {
+                    Text(
+                        if (paused) "Paused" else "Running",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                } else {
+                    AppIcon(
+                        "check",
+                        size = 13.dp,
+                        tint = cs.primary.copy(alpha = 0.75f),
+                        contentDescription = "Done",
+                    )
+                }
+            }
+            if (step.detail.isNotBlank()) {
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    step.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoStepRow(text: String) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(Modifier.width(26.dp).padding(top = 6.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(5.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.55f)))
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -253,10 +477,18 @@ internal fun DeepThinkCard(text: String, live: Boolean = false, paused: Boolean 
     // start hidden again when a different saved reasoning card reuses this spot.
     val stateKey = if (live) "" else text
     var open by remember(live, stateKey) { mutableStateOf(false) }
+    val wordCount = remember(text, live) {
+        if (live) 0
+        else text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    }
+    val preview = remember(text, live) {
+        if (live) ""
+        else text.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
+    }
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainerHigh.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.25f)),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.primaryContainer.copy(alpha = 0.20f),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.28f)),
         modifier = Modifier.fillMaxWidth(0.98f),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -266,65 +498,158 @@ internal fun DeepThinkCard(text: String, live: Boolean = false, paused: Boolean 
                     .clickable(
                         onClickLabel = if (open) "Hide reasoning" else "Show reasoning",
                     ) { open = !open }
-                    .padding(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 9.dp,
-                        bottom = if (open) 4.dp else 9.dp,
-                    ),
+                    .padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AppIcon("deepthink", size = 15.dp, tint = cs.primary, fallback = "\u25c7")
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    when {
-                        live && paused -> "DeepThink paused"
-                        live -> "DeepThink\u2026"
-                        else -> "DeepThink"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = cs.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.weight(1f))
+                Surface(shape = RoundedCornerShape(8.dp), color = cs.primary.copy(alpha = 0.14f)) {
+                    AppIcon(
+                        "deepthink",
+                        size = 15.dp,
+                        tint = cs.primary,
+                        fallback = "\u25c7",
+                        modifier = Modifier.padding(4.dp),
+                    )
+                }
+                Spacer(Modifier.width(7.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "DeepThink",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (live) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (paused) "Paused" else "Reasoning\u2026",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (paused) cs.onSurfaceVariant else cs.primary,
+                            )
+                        } else if (wordCount > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "$wordCount words",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (!open && !live && preview.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            preview,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (live) {
                     if (!paused) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
+                            modifier = Modifier.size(13.dp),
                             strokeWidth = 2.dp,
                             color = cs.primary,
                         )
-                        Spacer(Modifier.width(8.dp))
                     } else {
                         AppIcon(
                             "pause",
-                            size = 13.dp,
-                            tint = cs.primary,
+                            size = 14.dp,
+                            tint = cs.onSurfaceVariant,
                             fallback = "\u23f8",
                             contentDescription = "Paused",
                         )
-                        Spacer(Modifier.width(8.dp))
                     }
+                    Spacer(Modifier.width(8.dp))
                 }
                 AppIcon(
                     if (open) "chevron-up" else "chevron-down",
-                    size = 15.dp,
+                    size = 16.dp,
                     tint = cs.onSurfaceVariant,
                     fallback = if (open) "\u2303" else "\u2304",
                     contentDescription = if (open) "Hide reasoning" else "Show reasoning",
                 )
             }
-            if (open) {
-                SelectionContainer {
-                    Text(
-                        text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    )
+            AnimatedVisibility(
+                visible = open,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = cs.surface.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text.ifBlank { if (live) "Waiting for the model's reasoning\u2026" else "" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeepThinkWaiting(paused: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.primaryContainer.copy(alpha = 0.20f),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth(0.98f),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(shape = RoundedCornerShape(8.dp), color = cs.primary.copy(alpha = 0.14f)) {
+                AppIcon(
+                    "deepthink",
+                    size = 15.dp,
+                    tint = cs.primary,
+                    fallback = "\u25c7",
+                    modifier = Modifier.padding(4.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "DeepThink",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (paused) "Paused" else "Reasoning before answering\u2026",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            if (paused) {
+                AppIcon(
+                    "pause",
+                    size = 15.dp,
+                    tint = cs.onSurfaceVariant,
+                    fallback = "\u23f8",
+                    contentDescription = "Paused",
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = cs.primary,
+                )
             }
         }
     }
@@ -332,16 +657,25 @@ internal fun DeepThinkCard(text: String, live: Boolean = false, paused: Boolean 
 
 /** The assistant bubble shown while chunks are still arriving. */
 @Composable
-internal fun StreamingReply(reasoning: String, text: String, paused: Boolean = false) {
+internal fun StreamingReply(
+    reasoning: String,
+    text: String,
+    paused: Boolean = false,
+    deepThink: Boolean = false,
+) {
     val cs = MaterialTheme.colorScheme
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (reasoning.isNotBlank()) DeepThinkCard(reasoning, live = true, paused = paused)
+        if (reasoning.isNotBlank()) {
+            DeepThinkCard(reasoning, live = true, paused = paused)
+        } else if (deepThink && text.isBlank()) {
+            DeepThinkWaiting(paused)
+        }
         if (text.isNotBlank()) {
             AssistantBubble(text)
-        } else if (reasoning.isBlank()) {
+        } else if (reasoning.isBlank() && !deepThink) {
             Row(
                 Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -503,7 +837,16 @@ internal fun Bubble(
                     AppIcon("warning", size = 18.dp, tint = cs.onErrorContainer, fallback = "\u26a0")
                     Spacer(Modifier.width(8.dp))
                     SelectionContainer(Modifier.weight(1f)) {
-                        Text(e.text, color = cs.onErrorContainer)
+                        Column {
+                            Text(
+                                "Something went wrong",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onErrorContainer,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(e.text, color = cs.onErrorContainer)
+                        }
                     }
                 }
             }

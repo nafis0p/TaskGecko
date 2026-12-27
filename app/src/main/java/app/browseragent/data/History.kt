@@ -28,6 +28,8 @@ data class Chat(
     val created: Long,
     val updated: Long,
     val entries: List<ChatEntry>,
+    /** Project folder this chat belongs to, or null for an unfiled chat. */
+    val projectId: String? = null,
 )
 
 /** A list kept in a JSON file in the app's private storage, saved in the background. */
@@ -108,6 +110,31 @@ class ChatStore(context: Context) {
     fun delete(id: String) {
         chats.removeAll { it.id == id }
         file.save(chats.toList())
+    }
+
+    /** Unfiles chats when their project folder is removed (the chats themselves are kept). */
+    fun clearProject(projectId: String) {
+        var changed = false
+        for (i in chats.indices) {
+            val c = chats[i]
+            if (c.projectId == projectId) {
+                chats[i] = c.copy(projectId = null)
+                changed = true
+            }
+        }
+        if (changed) file.save(chats.toList())
+    }
+
+    fun clearAllProjects() {
+        var changed = false
+        for (i in chats.indices) {
+            val c = chats[i]
+            if (c.projectId != null) {
+                chats[i] = c.copy(projectId = null)
+                changed = true
+            }
+        }
+        if (changed) file.save(chats.toList())
     }
 
     fun clear() {

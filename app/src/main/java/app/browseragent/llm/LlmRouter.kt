@@ -1,5 +1,6 @@
 package app.browseragent.llm
 
+import app.browseragent.data.Provider
 import app.browseragent.data.Store
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -262,7 +263,72 @@ private class Outcome(
     val emitted: Boolean = false,
 )
 
-private class RequestMode(val stream: Boolean, val thinking: JsonObject?)
+/** One request variant: streaming or not, with/without thinking fields, with/without replayed reasoning. */
+private class RequestMode(
+    val stream: Boolean,
+    val thinking: JsonObject?,
+    val replayReasoning: Boolean = false,
+)
+
+/**
+ * Which part of a rejected request should be removed before the next compatibility try.
+ * Providers report this differently: Groq names reasoning_content, Gemini often only says
+ * INVALID_ARGUMENT, and several gateways name reasoning_effort or stream.
+ */
+private fun classifyRejection(mode: RequestMode, code: Int, body: String, gemini: Boolean): String {
+    val e = body.lowercase()
+    if ((code == 405 || code == 415 || code == 501 || e.contains("stream")) && mode.stream) {
+        return "stream"
+    }
+    if (mode.replayReasoning) {
+        val required = e.contains("missing") || e.contains("required") ||
+            e.contains("must be provided") || e.contains("must be passed")
+        if ((e.contains("reasoning_content") || e.contains("reasoning_details") ||
+                e.contains("reasoning_text")) && !required
+        ) {
+            return "reasoning"
+        }
+        if (mode.thinking != null && e.contains("reasoning_effort")) return "thinking"
+        if (!required && (e.contains("reasoning") || e.contains("thought"))) return "reasoning"
+    }
+    if (mode.thinking != null) {
+        if (e.contains("reasoning_effort") || e.contains("enable_thinking") ||
+            e.contains("thinking") || e.contains("reasoning") || e.contains("think")
+        ) {
+            return "thinking"
+        }
+        // When reasoning was replayed, Gemini's generic INVALID_ARGUMENT usually means the
+        // non-standard reasoning_content field: strip that before touching DeepThink.
+        if (gemini && code == 400 && !mode.replayReasoning) return "thinking"
+    }
+    if (mode.replayReasoning) return "reasoning"
+    if (mode.thinking != null && (code == 400 || code == 422)) return "thinking"
+    if (mode.stream && (code == 400 || code == 422)) return "stream"
+    return ""
+}
+
+/** Skips modes that still contain a request part the provider has already rejected. */
+private fun nextAllowedMode(
+    modes: List<RequestMode>,
+    start: Int,
+    thinkingFailed: Boolean,
+    reasoningFailed: Boolean,
+    streamFailed: Boolean,
+): Int {
+    var i = start
+    while (i < modes.size) {
+        val m = modes[i]
+        if ((m.thinking != null && thinkingFailed) ||
+            (m.replayReasoning && reasoningFailed) ||
+            (m.stream && streamFailed)
+        ) {
+            i++
+            continue
+        }
+        break
+    }
+    return i
+}
 
 /** Tries each route of a model alias in order; falls back on 429 / 5xx / network errors. */
 class LlmRouter(private val store: Store, private val client: OkHttpClient) {
@@ -270,6 +336,8 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
     private val cooldown = HashMap<String, Long>()
     private val fallbackStatuses = setOf(401, 402, 403, 404, 408, 409, 425, 429)
     private val thinkingRejected = ConcurrentHashMap.newKeySet<String>()
+    // Routes that refused replayed reasoning once; future requests to them strip it up front.
+    private val reasoningRejected = ConcurrentHashMap.newKeySet<String>()
 
     /** The thought signature Gemini gave to a tool call, and the route that produced it. */
     private class Sig(val signature: String, val via: String)
@@ -308,7 +376,21 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
                 }
                 val via = p.name + "/" + route.model
                 val gemini = p.baseUrl.contains("googleapis.com", ignoreCase = true)
-                val adapted = adapt(cleanMessages, gemini, via)
+                val hasReasoning = cleanMessages.any { m -> m.keys.any(::isReasoningKey) }
+                // Strict providers (Groq, Google Gemini, OpenAI, ...) reject non-standard reasoning
+                // fields on assistant messages with HTTP 400. Some compatible gateways/DeepSeek accept
+                // or require them, so only send them where they are allowed and fall back to stripping
+                // if an unknown gateway refuses them too.
+                val allowReplay = hasReasoning &&
+                    via !in reasoningRejected &&
+                    !isStrictReasoningProvider(p, via)
+                val replayChoices = if (allowReplay) listOf(true, false) else listOf(false)
+                val replayMessages = adapt(cleanMessages, gemini, via)
+                val strippedMessages = if (hasReasoning) {
+                    adapt(stripReasoningAll(cleanMessages), gemini, via)
+                } else {
+                    replayMessages
+                }
 
                 val thinking = if (
                     deepThink &&
@@ -321,19 +403,23 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
                 }
                 val modes = ArrayList<RequestMode>()
                 if (thinking != null) {
-                    modes.add(RequestMode(true, thinking))
-                    modes.add(RequestMode(false, thinking))
+                    for (replay in replayChoices) modes.add(RequestMode(true, thinking, replay))
+                    for (replay in replayChoices) modes.add(RequestMode(false, thinking, replay))
                 }
-                modes.add(RequestMode(true, null))
-                modes.add(RequestMode(false, null))
+                for (replay in replayChoices) modes.add(RequestMode(true, null, replay))
+                for (replay in replayChoices) modes.add(RequestMode(false, null, replay))
 
                 var modeIndex = 0
                 var thinkingFailed = false
+                var reasoningFailed = false
+                var streamFailed = false
+                val compatNotes = ArrayList<String>()
                 while (modeIndex < modes.size) {
                     val mode = modes[modeIndex]
+                    val routeMessages = if (mode.replayReasoning) replayMessages else strippedMessages
                     val body = buildJsonObject {
                         put("model", route.model)
-                        put("messages", JsonArray(adapted))
+                        put("messages", JsonArray(routeMessages))
                         if (tools.isNotEmpty()) {
                             put("tools", tools)
                             put("tool_choice", "auto")
@@ -380,20 +466,43 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
                                 )
                             }
                             // A few gateways answer HTTP 200 with an error JSON. Try the remaining
-                            // plain/non-streaming modes (and mark unexplained thinking as rejected).
-                            if (modeIndex + 1 < modes.size) {
-                                if (mode.thinking != null) thinkingFailed = true
-                                modeIndex++
+                            // plain/non-streaming modes and remember which request part was rejected.
+                            val kind = classifyRejection(mode, 200, out.body.orEmpty(), gemini)
+                            when (kind) {
+                                "thinking" -> thinkingFailed = true
+                                "reasoning" -> reasoningFailed = true
+                                "stream" -> streamFailed = true
+                                else -> {
+                                    if (mode.thinking != null) thinkingFailed = true
+                                    else if (mode.replayReasoning) reasoningFailed = true
+                                    else if (mode.stream) streamFailed = true
+                                }
+                            }
+                            if (kind.isNotEmpty()) {
+                                compatNotes.add(
+                                    when (kind) {
+                                        "thinking" -> "without DeepThink fields"
+                                        "reasoning" -> "without replayed reasoning"
+                                        else -> "without streaming"
+                                    },
+                                )
+                            }
+                            val next = nextAllowedMode(modes, modeIndex + 1, thinkingFailed, reasoningFailed, streamFailed)
+                            if (next < modes.size) {
+                                modeIndex = next
                                 continue
                             }
                             val why = out.body?.takeIf { it.isNotBlank() }?.let { " (" + it.take(110) + ")" } ?: ""
                             attempts.add(p.name + ": bad response" + why)
                             break
                         }
-                        // All thinking modes are tried before the plain ones, so if a plain mode
-                        // succeeds after a thinking mode was rejected, the route cannot think.
+                        // All advanced modes are tried before the plain ones, so if a plain mode
+                        // succeeds after an advanced mode was rejected, that route cannot do it.
                         if (thinkingFailed && mode.thinking == null) {
                             thinkingRejected.add(key(route.provider, route.model))
+                        }
+                        if (reasoningFailed && !mode.replayReasoning) {
+                            reasoningRejected.add(via)
                         }
                         if (parsed.signatures.isNotEmpty()) {
                             if (signatures.size > 400) signatures.clear()
@@ -410,16 +519,35 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
 
                     val code = out.code
                     val errBody = out.body.orEmpty()
-                    // Some providers reject streaming or an extra thinking field with 400/422.
-                    // Retry the same route without it before moving on or failing the request.
-                    if (
-                        !out.emitted &&
-                        code in setOf(400, 405, 415, 422, 501) &&
-                        modeIndex + 1 < modes.size
-                    ) {
-                        if (mode.thinking != null) thinkingFailed = true
-                        modeIndex++
-                        continue
+                    // Some providers reject streaming, a thinking field or replayed reasoning with
+                    // 400/422. Retry the same route without the rejected part before moving on.
+                    if (!out.emitted && code in setOf(400, 405, 415, 422, 501)) {
+                        val kind = classifyRejection(mode, code, errBody, gemini)
+                        if (kind.isNotEmpty()) {
+                            when (kind) {
+                                "thinking" -> thinkingFailed = true
+                                "reasoning" -> reasoningFailed = true
+                                "stream" -> streamFailed = true
+                            }
+                            compatNotes.add(
+                                when (kind) {
+                                    "thinking" -> "without DeepThink fields"
+                                    "reasoning" -> "without replayed reasoning"
+                                    else -> "without streaming"
+                                },
+                            )
+                            val next = nextAllowedMode(
+                                modes,
+                                modeIndex + 1,
+                                thinkingFailed,
+                                reasoningFailed,
+                                streamFailed,
+                            )
+                            if (next < modes.size) {
+                                modeIndex = next
+                                continue
+                            }
+                        }
                     }
                     attempts.add(p.name + ": HTTP " + code + hint(errBody))
                     if (code == 429) {
@@ -427,11 +555,41 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
                         cooldown[key(route.provider, route.model)] = now + (secs * 1000).toLong()
                     }
                     if (code >= 500 || code in fallbackStatuses) break
-                    throw LlmException(p.name + " returned HTTP " + code + ": " + errBody.take(300))
+                    val tried = if (compatNotes.isEmpty()) {
+                        ""
+                    } else {
+                        " (compatibility retries: " + compatNotes.distinct().joinToString(", ") + ")"
+                    }
+                    throw LlmException(
+                        p.name + " returned HTTP " + code + ": " + errBody.take(300) + tried,
+                    )
                 }
             }
             throw LlmException("All providers failed: " + attempts.joinToString("; "))
         }
+
+    /** True for provider hosts known to reject non-standard reasoning fields on input messages. */
+    private fun isStrictReasoningProvider(p: Provider, via: String): Boolean {
+        val base = p.baseUrl.trim().lowercase()
+        val name = p.name.lowercase()
+        val host = base.substringAfter("://", base).substringBefore('/')
+        val strictHosts = listOf(
+            "api.groq.com", "groq.com",
+            "googleapis.com",
+            "api.openai.com", "openai.azure.com",
+            "api.mistral.ai", "mistral.ai",
+            "api.cerebras.ai", "cerebras.ai",
+            "api.x.ai", "x.ai",
+            "api.anthropic.com",
+        )
+        if (strictHosts.any { host == it || host.endsWith("." + it) || base.contains(it) }) return true
+        if (name.contains("groq") || name.contains("google") || name.contains("gemini") ||
+            name.contains("openai") || name.contains("mistral") || name.contains("cerebras") ||
+            name.contains("xai") || name.contains("x.ai")
+        ) return true
+        if (base.contains("ollama") || base.contains(":11434") || name.contains("ollama")) return true
+        return false
+    }
 
     /** The short reason a provider gave in its error answer, for example that the model is busy. */
     private fun hint(body: String): String {
@@ -469,6 +627,21 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
             }
             JsonObject(m + ("tool_calls" to JsonArray(fixed)))
         }
+    }
+
+    /** Removes every non-standard reasoning field from the messages sent to a provider. */
+    private fun stripReasoningAll(messages: List<JsonObject>): List<JsonObject> {
+        var changed = false
+        val out = messages.map { m ->
+            val filtered = m.filterKeys { !isReasoningKey(it) }
+            if (filtered.size == m.size) {
+                m
+            } else {
+                changed = true
+                JsonObject(filtered)
+            }
+        }
+        return if (changed) out else messages
     }
 
     private fun stripReasoningBefore(messages: List<JsonObject>, from: Int): List<JsonObject> {

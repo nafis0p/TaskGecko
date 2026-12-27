@@ -33,9 +33,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.browseragent.browser.BrowserController
+import app.browseragent.browser.GeckoSettled
+import app.browseragent.browser.awaitSettled
 import app.browseragent.data.AppPrefs
+import kotlinx.coroutines.CancellationException
 import org.mozilla.geckoview.TranslationsController
 import java.util.Locale
+
+private const val ENGINE_CHECK_TIMEOUT_MS = 15_000L
+private const val LANGUAGE_LOAD_TIMEOUT_MS = 30_000L
 
 private data class TranslateLanguage(val code: String, val label: String)
 
@@ -68,41 +74,63 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
     LaunchedEffect(loadTry) {
         loading = true
         loadError = ""
-        try {
-            TranslationsController.RuntimeTranslation.isTranslationsEngineSupported().accept(
-                { supported ->
-                    if (supported != true) {
-                        loading = false
-                        loadError = "Translation is not supported on this device."
-                        return@accept
-                    }
-                    TranslationsController.RuntimeTranslation.listSupportedLanguages().accept(
-                        { support ->
-                            val froms = support?.fromLanguages.orEmpty()
-                                .map { TranslateLanguage(it.code, it.localizedDisplayName ?: it.code) }
-                            val tos = support?.toLanguages.orEmpty()
-                                .map { TranslateLanguage(it.code, it.localizedDisplayName ?: it.code) }
-                            fromLanguages = froms
-                            toLanguages = tos
-                            loading = false
-                            if (froms.isEmpty() || tos.isEmpty()) {
-                                loadError = "No translation languages are available on this device."
-                            }
-                        },
-                        {
-                            loading = false
-                            loadError = "Could not load the translation languages."
-                        },
-                    )
-                },
-                {
-                    loading = false
-                    loadError = "Translation is not available on this device."
-                },
-            )
+        val supported = try {
+            TranslationsController.RuntimeTranslation.isTranslationsEngineSupported()
+                .awaitSettled(ENGINE_CHECK_TIMEOUT_MS)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            loading = false
-            loadError = "Translation is not available on this device."
+            GeckoSettled.Failed(e)
+        }
+        when (supported) {
+            is GeckoSettled.Value -> {
+                if (supported.value != true) {
+                    loading = false
+                    loadError = "Translation is not supported on this device."
+                    return@LaunchedEffect
+                }
+            }
+            is GeckoSettled.Failed -> {
+                loading = false
+                loadError = "Could not check whether translation is available. Try again."
+                return@LaunchedEffect
+            }
+            GeckoSettled.Timeout -> {
+                loading = false
+                loadError = "The translation engine did not respond. Check your connection and try again."
+                return@LaunchedEffect
+            }
+        }
+
+        val languages = try {
+            TranslationsController.RuntimeTranslation.listSupportedLanguages()
+                .awaitSettled(LANGUAGE_LOAD_TIMEOUT_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GeckoSettled.Failed(e)
+        }
+        when (languages) {
+            is GeckoSettled.Value -> {
+                val froms = languages.value?.fromLanguages.orEmpty()
+                    .map { TranslateLanguage(it.code, it.localizedDisplayName ?: it.code) }
+                val tos = languages.value?.toLanguages.orEmpty()
+                    .map { TranslateLanguage(it.code, it.localizedDisplayName ?: it.code) }
+                fromLanguages = froms
+                toLanguages = tos
+                loading = false
+                if (froms.isEmpty() || tos.isEmpty()) {
+                    loadError = "No translation languages are available on this device. Check your connection and try again."
+                }
+            }
+            is GeckoSettled.Failed -> {
+                loading = false
+                loadError = "Could not load the translation languages. Check your connection and try again."
+            }
+            GeckoSettled.Timeout -> {
+                loading = false
+                loadError = "Loading the translation languages took too long. Check your connection and try again."
+            }
         }
     }
 
@@ -171,9 +199,7 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    if (fromLanguages.isEmpty() && toLanguages.isEmpty()) {
-                        TextButton(onClick = { loadTry++ }) { Text("Try again") }
-                    }
+                    TextButton(onClick = { loadTry++ }) { Text("Try again") }
                 } else {
                     LanguagePicker(
                         label = "From",
@@ -242,7 +268,14 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                     ) {
                         AppIcon("translate", size = 18.dp, fallback = "\ud83c\udf10")
                         Spacer(Modifier.width(8.dp))
-                        Text(if (tab.translationActive) "Translate to this language" else "Translate")
+                        Text(
+                            when {
+                                tab.translationBusy -> "Translating..."
+                                tab.translationActive -> "Translate to this language"
+                                tab.translationError.isNotBlank() -> "Try again"
+                                else -> "Translate"
+                            },
+                        )
                     }
                 }
             }

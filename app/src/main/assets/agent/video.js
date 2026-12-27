@@ -16,13 +16,52 @@ window.__videoInit = function (env) {
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function isYouTube() { return /(^|\.)youtube\.com$/.test(location.hostname); }
 
+  // Videos can live in open or closed shadow trees (for example many custom players), so
+  // document.querySelector('video') alone is not enough.
+  function shadowRootOf(el) {
+    if (!el) return null;
+    try { return el.openOrClosedShadowRoot || el.shadowRoot || null; } catch (e) { return null; }
+  }
+
+  function collectVideos(root, acc, depth) {
+    if (!root || depth > 8 || acc.length >= 120) return;
+    try {
+      var vids = root.querySelectorAll ? root.querySelectorAll('video') : [];
+      for (var i = 0; i < vids.length && acc.length < 120; i++) {
+        if (acc.indexOf(vids[i]) < 0) acc.push(vids[i]);
+      }
+      var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var j = 0; j < all.length && acc.length < 120; j++) {
+        var sr = shadowRootOf(all[j]);
+        if (sr) collectVideos(sr, acc, depth + 1);
+      }
+    } catch (e) {}
+  }
+
+  function allVideos() {
+    var acc = [];
+    collectVideos(document, acc, 0);
+    return acc;
+  }
+
+  var lastShadowVideoCheck = 0;
+  var lastShadowVideo = false;
+  function hasVideoElement() {
+    try { if (document.querySelector('video')) return true; } catch (e) {}
+    var now = Date.now();
+    if (now - lastShadowVideoCheck < 1500) return lastShadowVideo;
+    lastShadowVideoCheck = now;
+    lastShadowVideo = collectVideos(document, [], 0).length > 0;
+    return lastShadowVideo;
+  }
+
   // Tells the app whether the page shows a video (a watch page on YouTube, a video element elsewhere).
   var lastVideo = null;
   function reportVideo() {
     if (!isTop) return;
     var present = isYouTube()
       ? (location.pathname === '/watch' || location.pathname.indexOf('/shorts/') === 0)
-      : !!document.querySelector('video');
+      : hasVideoElement();
     if (present !== lastVideo) {
       lastVideo = present;
       port.postMessage({ type: 'video', present: present });
@@ -427,8 +466,12 @@ window.__videoInit = function (env) {
     if (target && target.kind === 'youtube') {
       result = await ytTranscript(target.id);
     } else {
-      if (target && target.kind === 'dom') v = document.querySelector('video[data-ai-video="' + target.n + '"]');
-      else v = document.querySelector('video');
+      if (target && target.kind === 'dom') {
+        var tagged = allVideos().filter(function (x) { return x.getAttribute('data-ai-video') === String(target.n); });
+        v = tagged[0] || document.querySelector('video[data-ai-video="' + target.n + '"]');
+      } else {
+        v = allVideos()[0] || document.querySelector('video');
+      }
       var id = (!target && isYouTube()) ? ytIdFromUrl(location.href) : null;
       if (id) result = await ytTranscript(id);
       if (!result || !result.ok) {
@@ -464,6 +507,7 @@ window.__videoInit = function (env) {
   var askPos = null;
   var askDrag = null;
   var askDragged = false;
+  var askShownScroll = 0;
   var ASK_POS_KEY = 'ask_ai_pos';
 
   function clampNum(v, lo, hi) { return Math.min(Math.max(v, lo), hi); }
@@ -510,29 +554,81 @@ window.__videoInit = function (env) {
     return String(document.title || '').replace(/ - YouTube$/, '');
   }
 
-  // The video under a point of the screen: a video element, or a link to a YouTube video.
-  function videoAt(x, y) {
-    var vids = document.querySelectorAll('video');
-    for (var i = 0; i < vids.length; i++) {
-      var v = vids[i];
-      var r = v.getBoundingClientRect();
-      if (r.width < 140 || r.height < 80) continue;
-      if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
-      var id = null;
-      if (isYouTube()) {
-        id = ytIdFromUrl(location.href);
-        if (!id) continue;
-      }
-      if (!v.hasAttribute('data-ai-video')) v.setAttribute('data-ai-video', String(++videoSeq));
-      var n = v.getAttribute('data-ai-video');
-      return {
-        rect: r,
-        title: pageTitleClean(),
-        key: id ? 'yt:' + id : 'dom:' + location.href + '#' + n,
-        desc: id ? { kind: 'youtube', id: id } : { kind: 'dom', n: n }
-      };
+  function videoTarget(v, x, y, pad) {
+    if (!v) return null;
+    var r = v.getBoundingClientRect();
+    if (r.width < 140 || r.height < 80) return null;
+    var p = pad || 0;
+    if (x < r.left - p || x > r.right + p || y < r.top - p || y > r.bottom + p) return null;
+    var id = null;
+    if (isYouTube()) {
+      id = ytIdFromUrl(location.href);
+      if (!id) return null;
     }
-    var els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+    if (!v.hasAttribute('data-ai-video')) v.setAttribute('data-ai-video', String(++videoSeq));
+    var n = v.getAttribute('data-ai-video');
+    return {
+      rect: r,
+      title: pageTitleClean(),
+      key: id ? 'yt:' + id : 'dom:' + location.href + '#' + n,
+      desc: id ? { kind: 'youtube', id: id } : { kind: 'dom', n: n }
+    };
+  }
+
+  // All elements under the point, including inside open/closed shadow trees.
+  function elementsAt(x, y, path) {
+    var out = [];
+    function add(el) {
+      if (el && el.nodeType === 1 && out.indexOf(el) < 0) out.push(el);
+    }
+    if (path) {
+      for (var p = 0; p < path.length; p++) add(path[p]);
+    }
+    function walk(root, depth) {
+      if (!root || depth > 8 || !root.elementsFromPoint) return;
+      var els;
+      try { els = root.elementsFromPoint(x, y) || []; } catch (e) { return; }
+      for (var i = 0; i < els.length; i++) {
+        add(els[i]);
+        var sr = shadowRootOf(els[i]);
+        if (sr) walk(sr, depth + 1);
+      }
+    }
+    walk(document, 0);
+    return out;
+  }
+
+  // The video under a point of the screen: a video element, or a link to a YouTube video.
+  function videoAt(x, y, path) {
+    if (path) {
+      for (var p = 0; p < path.length; p++) {
+        if (path[p] && path[p].tagName === 'VIDEO') {
+          var pt = videoTarget(path[p], x, y, 2);
+          if (pt) return pt;
+        }
+      }
+    }
+    var flat = document.querySelectorAll('video');
+    for (var i = 0; i < flat.length; i++) {
+      var t = videoTarget(flat[i], x, y, 2);
+      if (t) return t;
+    }
+    var els = elementsAt(x, y, path);
+    // A video inside a shadow tree may be covered by its own controls or overlays: check the
+    // videos of the shadow roots under the point, not the whole document on every pointer move.
+    for (var s = 0; s < els.length; s++) {
+      if (els[s].tagName === 'VIDEO') {
+        var st = videoTarget(els[s], x, y, 2);
+        if (st) return st;
+      }
+      var sr = shadowRootOf(els[s]);
+      if (!sr) continue;
+      var shadowVids = sr.querySelectorAll ? sr.querySelectorAll('video') : [];
+      for (var sv = 0; sv < shadowVids.length; sv++) {
+        var vt = videoTarget(shadowVids[sv], x, y, 2);
+        if (vt) return vt;
+      }
+    }
     for (var j = 0; j < els.length; j++) {
       var link = els[j].closest ? els[j].closest('a[href]') : null;
       if (!link) continue;
@@ -609,7 +705,10 @@ window.__videoInit = function (env) {
       askRemember = rememberNow;
       if (!askRemember) {
         askPos = null;
-        try { browser.storage.local.remove(ASK_POS_KEY); } catch (e) {}
+        try {
+          var rm = browser.storage.local.remove(ASK_POS_KEY);
+          if (rm && rm.catch) rm.catch(function () {});
+        } catch (e) {}
       }
     }
     if (!askEnabled) {
@@ -623,11 +722,12 @@ window.__videoInit = function (env) {
     if (!askEnabled || askDrag) return;
     if (!askHost) {
       askHost = document.createElement('div');
-      askHost.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:none;';
+      askHost.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:none;width:auto;height:auto;pointer-events:auto;';
       var root = askHost.attachShadow({ mode: 'closed' });
       var b = document.createElement('button');
+      b.type = 'button';
       b.textContent = '\u2728 Ask AI';
-      b.style.cssText = 'all:initial;font:600 13px system-ui,sans-serif;color:#fff;background:rgba(20,20,30,.88);border:1px solid rgba(255,255,255,.5);border-radius:16px;padding:7px 12px;cursor:grab;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:none;user-select:none;';
+      b.style.cssText = 'all:initial;display:inline-block;font:600 13px system-ui,sans-serif;line-height:1.2;white-space:nowrap;color:#fff;background:rgba(20,20,30,.88);border:1px solid rgba(255,255,255,.5);border-radius:16px;padding:7px 12px;cursor:grab;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:none;user-select:none;pointer-events:auto;';
       b.addEventListener('pointerdown', onAskDown, true);
       b.addEventListener('pointermove', onAskMove, true);
       b.addEventListener('pointerup', onAskUp, true);
@@ -636,10 +736,14 @@ window.__videoInit = function (env) {
       root.appendChild(b);
       askButton = b;
     }
-    var parent = document.fullscreenElement || document.documentElement;
+    var fs = document.fullscreenElement;
+    // A child of a fullscreen <video> is not rendered, so use the root then.
+    var parent = (fs && fs.tagName !== 'VIDEO' && fs.tagName !== 'IMG') ? fs : document.documentElement;
+    if (!parent) parent = document.documentElement;
     if (askHost.parentNode !== parent) parent.appendChild(askHost);
     askTarget = t;
     askHost.style.display = 'block';
+    askShownScroll = window.scrollY || 0;
     var r = t.rect;
     if (askRemember && askPos) {
       var w = askHost.offsetWidth || 112;
@@ -655,17 +759,40 @@ window.__videoInit = function (env) {
     askTimer = setTimeout(hideAsk, 4500);
   }
 
+  function isOnAsk(e, path) {
+    if (!askHost) return false;
+    if (e.target === askHost || (e.target && askHost.contains(e.target))) return true;
+    if (path) {
+      for (var i = 0; i < path.length; i++) {
+        if (path[i] === askHost || path[i] === askButton) return true;
+      }
+    }
+    return false;
+  }
+
   function probe(e) {
-    if (!askEnabled || askDrag || e.target === askHost) return;
+    if (!askEnabled || askDrag) return;
+    var path = e.composedPath ? e.composedPath() : null;
+    if (isOnAsk(e, path)) return;
     var now = Date.now();
     if (e.type !== 'pointerdown' && now - lastProbe < 150) return;
     lastProbe = now;
-    var t = videoAt(e.clientX, e.clientY);
+    var t = videoAt(e.clientX, e.clientY, path);
     if (t) showAsk(t);
+    else if (e.type === 'pointerdown') hideAsk();
   }
+
+  function onAskScroll() {
+    if (!askTarget || !askHost || askHost.style.display === 'none') return;
+    // Small layout nudges must not hide the button right as it appears; a real page scroll does.
+    if (Math.abs((window.scrollY || 0) - askShownScroll) > 32) hideAsk();
+  }
+
   document.addEventListener('pointerdown', probe, true);
   document.addEventListener('pointerover', probe, true);
-  window.addEventListener('scroll', hideAsk, true);
+  document.addEventListener('mousedown', probe, true);
+  window.addEventListener('scroll', onAskScroll, true);
+  window.addEventListener('resize', hideAsk, true);
 
   return { report: reportVideo, getTranscript: getTranscript, setAskEnabled: setAskEnabled };
 };

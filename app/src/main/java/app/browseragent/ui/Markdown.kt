@@ -8,8 +8,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -484,7 +487,11 @@ private fun TableLine(
     codeBg: Color,
     border: Color,
 ) {
-    Row(if (header) Modifier.background(color.copy(alpha = 0.08f)) else Modifier) {
+    Row(
+        Modifier
+            .height(IntrinsicSize.Min)
+            .then(if (header) Modifier.background(color.copy(alpha = 0.08f)) else Modifier),
+    ) {
         for (j in widths.indices) {
             Text(
                 inlineMd(cells.getOrNull(j).orEmpty(), link, codeBg),
@@ -498,6 +505,7 @@ private fun TableLine(
                 },
                 modifier = Modifier
                     .width(widths[j])
+                    .fillMaxHeight()
                     .border(0.5.dp, border)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )

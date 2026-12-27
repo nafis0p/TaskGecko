@@ -8,8 +8,13 @@ import androidx.compose.runtime.setValue
 import app.browseragent.agent.VideoHub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -39,8 +44,11 @@ import java.io.OutputStream
 import kotlin.coroutines.resume
 
 internal const val NATIVE_APP = "browser"
-private const val MAX_PDF_BYTES = 64 * 1024 * 1024
+private const val MAX_PDF_BYTES = 32 * 1024 * 1024
 private const val MAX_PDF_CHECK_TRIES = 5
+private const val TRANSLATE_REQUEST_TIMEOUT_MS = 30_000L
+private const val TRANSLATE_BUSY_TIMEOUT_MS = 120_000L
+private const val RESTORE_PAGE_TIMEOUT_MS = 20_000L
 
 /**
  * Why a page is not shown normally. The kind is "network" (offline or connection failed),
@@ -137,6 +145,10 @@ class BrowserTab internal constructor(
     var readerActive by mutableStateOf(false)
         private set
 
+    /** True when the page script found a readable article in this tab. */
+    var readerAvailable by mutableStateOf(false)
+        private set
+
     /** True while Reader mode's article is scrolled to its top (its own scroll container). */
     var readerAtTop by mutableStateOf(true)
         private set
@@ -198,6 +210,13 @@ class BrowserTab internal constructor(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val handler = Handler(Looper.getMainLooper())
+
+    // On-device translation is asynchronous on both sides (the GeckoResult and the state
+    // callbacks). The scope lets a request or its timeout be cancelled when the page changes,
+    // and the sequence number stops a late answer from an older request touching the UI.
+    private val translationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var translationJob: Job? = null
+    private var translationSeq = 0L
 
     @Volatile
     private var loading = false
@@ -264,8 +283,13 @@ class BrowserTab internal constructor(
                     if (isTopOrTopFrame(port)) {
                         val on = m.optBoolean("active")
                         readerActive = on
+                        if (on) readerAvailable = true
                         readerAtTop = if (on) m.optBoolean("top", true) else true
                     }
+                }
+                // The page has (or does not have) a readable article for Reader mode.
+                "reader_available" -> {
+                    if (isTopOrTopFrame(port)) readerAvailable = m.optBoolean("available")
                 }
                 // The Reader mode article scrolled to or away from its top.
                 "readerscroll" -> {
@@ -413,6 +437,7 @@ class BrowserTab internal constructor(
                     scrollingDown = false
                     hasVideo = false
                     readerActive = false
+                    readerAvailable = false
                     readerAtTop = true
                     isPdf = false
                     resetTranslation()
@@ -591,6 +616,9 @@ class BrowserTab internal constructor(
     // ---------------------------------------------------------------- on-device translation
 
     private fun resetTranslation() {
+        translationSeq++
+        translationJob?.cancel()
+        translationJob = null
         translationActive = false
         translationBusy = false
         translationFrom = ""
@@ -622,7 +650,10 @@ class BrowserTab internal constructor(
         val changed = state.hasVisibleChange == true
         translationActive = changed
         translationBusy = when {
-            changed -> false
+            changed -> {
+                translationError = ""
+                false
+            }
             !err.isNullOrBlank() -> false
             hasPair -> {
                 translationError = ""
@@ -633,10 +664,18 @@ class BrowserTab internal constructor(
     }
 
     private fun translationStateErrorText(raw: String): String = when {
+        raw.contains("engine-load-failure", true) ||
+            raw.contains("engine", true) ||
+            raw.contains("wasm", true) ->
+            "Could not load the translation engine. Check your connection and try again."
         raw.contains("download", true) || raw.contains("network", true) ->
             "Could not download the language model. Check your connection and try again."
         raw.contains("support", true) ->
             "This page's language cannot be translated on this device."
+        raw.contains("language", true) ->
+            "This language pair is not supported."
+        raw.contains("model", true) ->
+            "Could not load the language model. Try again."
         else -> "Could not translate this page. Try again."
     }
 
@@ -645,19 +684,25 @@ class BrowserTab internal constructor(
             TranslationsController.TranslationsException.ERROR_ENGINE_NOT_SUPPORTED ->
                 "Translation is not supported on this device."
             TranslationsController.TranslationsException.ERROR_ENGINE_DEACTIVATED ->
-                "Translation is not available."
+                "Translation is not available. Try again."
             TranslationsController.TranslationsException.ERROR_LANGUAGE_NOT_SUPPORTED ->
                 "This language pair is not supported."
+            TranslationsController.TranslationsException.ERROR_COULD_NOT_LOAD_LANGUAGES ->
+                "Could not load the translation languages. Check your connection and try again."
+            TranslationsController.TranslationsException.ERROR_MODEL_LANGUAGE_REQUIRED ->
+                "Choose a language for the translation model."
             TranslationsController.TranslationsException.ERROR_MODEL_DOWNLOAD_REQUIRED ->
                 "The language model needs to be downloaded first."
             TranslationsController.TranslationsException.ERROR_MODEL_COULD_NOT_RETRIEVE ->
-                "Could not load the language model. Try again."
+                "Could not load the language model. Check your connection and try again."
             TranslationsController.TranslationsException.ERROR_MODEL_COULD_NOT_DOWNLOAD ->
                 "Could not download the language model. Check your connection and try again."
+            TranslationsController.TranslationsException.ERROR_MODEL_COULD_NOT_DELETE ->
+                "Could not update the language model."
             TranslationsController.TranslationsException.ERROR_COULD_NOT_RESTORE ->
-                "Could not show the original page."
+                "Could not show the original page. Try again."
             TranslationsController.TranslationsException.ERROR_COULD_NOT_TRANSLATE ->
-                "Could not translate this page."
+                "Could not translate this page. Try again."
             else -> "Could not translate this page. Check your connection and try again."
         }
 
@@ -669,9 +714,13 @@ class BrowserTab internal constructor(
         if (isHome || pageError != null || !opened) return
         val translation = session.sessionTranslation
         if (translation == null) {
+            translationBusy = false
             translationError = "Translation is not available in this tab."
             return
         }
+        val tabSession = session
+        val seq = ++translationSeq
+        translationJob?.cancel()
         translationError = ""
         translationBusy = true
         translationFrom = from
@@ -679,54 +728,85 @@ class BrowserTab internal constructor(
         val options = TranslationsController.SessionTranslation.TranslationOptions.Builder()
             .downloadModel(true)
             .build()
-        try {
-            translation.translate(from, to, options).accept(
-                { _ -> },
-                { error ->
-                    handler.post {
-                        if (session === this@BrowserTab.session) {
+        translationJob = translationScope.launch {
+            val outcome = try {
+                translation.translate(from, to, options).awaitSettled(TRANSLATE_REQUEST_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                GeckoSettled.Failed(e)
+            }
+            if (seq != translationSeq || session !== tabSession) return@launch
+            when (outcome) {
+                is GeckoSettled.Value -> {
+                    // Firefox accepted the request; the first model download and the page
+                    // translation report their progress through the state callbacks. If no
+                    // state ever arrives (for example the page actor was not ready), stop
+                    // showing the spinner after a generous wait instead of hanging forever.
+                    if (translationBusy) {
+                        delay(TRANSLATE_BUSY_TIMEOUT_MS)
+                        if (seq == translationSeq && session === tabSession && translationBusy) {
                             translationBusy = false
-                            translationError = translationExceptionText(error ?: RuntimeException())
+                            if (translationError.isBlank()) {
+                                translationError =
+                                    "Translation is taking too long. Check your connection and try again."
+                            }
                         }
                     }
-                },
-            )
-        } catch (e: Exception) {
-            translationBusy = false
-            translationError = translationExceptionText(e)
+                }
+                is GeckoSettled.Failed -> {
+                    translationBusy = false
+                    translationError = translationExceptionText(outcome.error ?: RuntimeException())
+                }
+                GeckoSettled.Timeout -> {
+                    translationBusy = false
+                    translationError =
+                        "Translation is taking too long. Check your connection and try again."
+                }
+            }
         }
     }
 
     /** Puts the original, untranslated page back. */
     fun restoreOriginalPage() {
         if (!opened) return
-        val translation = session.sessionTranslation ?: return
+        val translation = session.sessionTranslation
+        if (translation == null) {
+            translationBusy = false
+            translationError = "Translation is not available in this tab."
+            return
+        }
+        val tabSession = session
+        val seq = ++translationSeq
+        translationJob?.cancel()
         translationError = ""
         translationBusy = true
-        try {
-            translation.restoreOriginalPage().accept(
-                { _ ->
-                    handler.post {
-                        if (session === this@BrowserTab.session) {
-                            translationBusy = false
-                            translationActive = false
-                            translationFrom = ""
-                            translationTo = ""
-                        }
-                    }
-                },
-                { error ->
-                    handler.post {
-                        if (session === this@BrowserTab.session) {
-                            translationBusy = false
-                            translationError = translationExceptionText(error ?: RuntimeException())
-                        }
-                    }
-                },
-            )
-        } catch (e: Exception) {
-            translationBusy = false
-            translationError = translationExceptionText(e)
+        translationJob = translationScope.launch {
+            val outcome = try {
+                translation.restoreOriginalPage().awaitSettled(RESTORE_PAGE_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                GeckoSettled.Failed(e)
+            }
+            if (seq != translationSeq || session !== tabSession) return@launch
+            when (outcome) {
+                is GeckoSettled.Value -> {
+                    translationBusy = false
+                    translationActive = false
+                    translationFrom = ""
+                    translationTo = ""
+                    translationError = ""
+                }
+                is GeckoSettled.Failed -> {
+                    translationBusy = false
+                    translationError = translationExceptionText(outcome.error ?: RuntimeException())
+                }
+                GeckoSettled.Timeout -> {
+                    translationBusy = false
+                    translationError = "Could not show the original page. Try again."
+                }
+            }
         }
     }
 
@@ -824,6 +904,7 @@ class BrowserTab internal constructor(
         fullscreen = false
         hasVideo = false
         readerActive = false
+        readerAvailable = false
         readerAtTop = true
         isPdf = false
         resetTranslation()
@@ -948,6 +1029,7 @@ class BrowserTab internal constructor(
         isHome = true
         isPdf = false
         readerActive = false
+        readerAvailable = false
         readerAtTop = true
         stopReader()
         resetTranslation()
@@ -1033,6 +1115,10 @@ class BrowserTab internal constructor(
         LoginHub.tabClosed(this)
         clearMedia()
         clearClosedSiteData()
+        translationSeq++
+        translationJob?.cancel()
+        translationJob = null
+        translationScope.cancel()
         handler.removeCallbacksAndMessages(null)
         owner.extensions.forget(id)
         if (opened) session.close()
@@ -1088,6 +1174,7 @@ class BrowserTab internal constructor(
         val data = ask(top, JSONObject().put("op", "reader").put("on", enabled), 8000) ?: return null
         if (data.optBoolean("ok")) {
             readerActive = data.optBoolean("active", enabled)
+            if (readerActive) readerAvailable = true
             readerAtTop = if (readerActive) data.optBoolean("top", true) else true
         }
         return data
@@ -1163,7 +1250,10 @@ class BrowserTab internal constructor(
         val pdf = withContext(Dispatchers.Main) {
             if (!same()) return@withContext false
             try {
-                s.isPdfJs().awaitOrNull() == true && same()
+                val checked = withTimeoutOrNull(10_000) { s.isPdfJs().awaitOrNull() }
+                checked == true && same()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 false
             }
@@ -1172,7 +1262,9 @@ class BrowserTab internal constructor(
         val response = withContext(Dispatchers.Main) {
             if (!same()) return@withContext null
             try {
-                s.getPdfFileSaver().save().awaitOrNull()
+                withTimeoutOrNull(30_000) { s.getPdfFileSaver().save().awaitOrNull() }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null
             }

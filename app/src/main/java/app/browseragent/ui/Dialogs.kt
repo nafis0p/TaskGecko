@@ -32,6 +32,7 @@ import app.browseragent.browser.AppLinkHub
 import app.browseragent.browser.BrowserController
 import app.browseragent.browser.Login
 import app.browseragent.browser.LoginHub
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -352,22 +353,30 @@ private fun AskPdfDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
         busy = true
         error = null
         scope.launch {
-            val doc = PdfHub.load(target)
-            if (doc == null) {
+            try {
+                val doc = PdfHub.load(target)
+                if (doc == null) {
+                    busy = false
+                    error = "Could not read the text of this PDF (it may be scanned images, password protected, too large or still loading)."
+                    canUseDetails = true
+                    return@launch
+                }
+                PdfHub.show(doc)
+                PdfHub.dismiss()
+                onOpenAi()
+                vm.send(
+                    ask,
+                    "[The user tapped Ask about PDF, and the app extracted the PDF's selectable text. " + doc.info() +
+                        "\nYou already have the title, page count and outline above, so do not call pdf_info. " +
+                        "pdf_search and pdf_read work on this PDF. Read only the pages you need.]",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 busy = false
                 error = "Could not read the text of this PDF (it may be scanned images, password protected, too large or still loading)."
                 canUseDetails = true
-                return@launch
             }
-            PdfHub.show(doc)
-            PdfHub.dismiss()
-            onOpenAi()
-            vm.send(
-                ask,
-                "[The user tapped Ask about PDF, and the app extracted the PDF's selectable text. " + doc.info() +
-                    "\nYou already have the title, page count and outline above, so do not call pdf_info. " +
-                    "pdf_search and pdf_read work on this PDF. Read only the pages you need.]",
-            )
         }
     }
 

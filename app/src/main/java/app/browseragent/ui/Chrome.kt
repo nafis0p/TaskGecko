@@ -101,6 +101,8 @@ internal fun AddressBar(
     modifier: Modifier = Modifier,
 ) {
     val focus = LocalFocusManager.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
     val editing = state.editing
     val searchQuery = if (browser.isHome) null else searchQueryFor(browser.url, searchTemplates)
@@ -195,6 +197,22 @@ internal fun AddressBar(
                     description = if (browser.isLoading) "Stop loading" else "Reload page",
                 ) {
                     if (browser.isLoading) browser.stopLoading() else browser.reload()
+                }
+                if (browser.pageError == null &&
+                    (browser.current.readerAvailable || browser.current.readerActive)
+                ) {
+                    val active = browser.current.readerActive
+                    BarIcon(
+                        icon = "reader",
+                        fallback = "\ud83d\udcd6",
+                        tint = if (active) cs.primary else cs.onSurfaceVariant,
+                        description = if (active) "Exit reader mode" else "Reader mode",
+                    ) {
+                        scope.launch {
+                            val err = browser.setReader(!active)
+                            if (err != null) Toast.makeText(ctx, err, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         }

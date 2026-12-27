@@ -215,6 +215,15 @@ internal object PdfText {
     private const val MAX_CHARS = 500_000
     private const val MAX_PAGES = 800
     private const val MAX_STREAM = 24 * 1024 * 1024
+    private const val MAX_INPUT = 32 * 1024 * 1024
+    private const val MAX_OBJECTS = 250_000
+    private const val EXTRACT_TIME_MS = 25_000L
+
+    private class ExtractTimeout : RuntimeException()
+
+    private fun checkTime(deadline: Long) {
+        if (System.nanoTime() > deadline) throw ExtractTimeout()
+    }
 
     private val REF_RE = Regex("(\\d+)\\s+\\d+\\s+R\\b")
 
@@ -304,20 +313,27 @@ internal object PdfText {
     /** Extracts the text of a PDF's pages. Returns null when no pages or selectable text can be read. */
     fun extract(bytes: ByteArray, url: String, title: String): PdfDoc? = try {
         extractOrNull(bytes, url, title)
+    } catch (e: ExtractTimeout) {
+        null
+    } catch (e: OutOfMemoryError) {
+        null
+    } catch (e: StackOverflowError) {
+        null
     } catch (e: Exception) {
         null
     }
 
     private fun extractOrNull(bytes: ByteArray, url: String, title: String): PdfDoc? {
-        if (bytes.size < 8) return null
+        if (bytes.size < 8 || bytes.size > MAX_INPUT) return null
+        val deadline = System.nanoTime() + EXTRACT_TIME_MS * 1_000_000L
         val raw = String(bytes, Charsets.ISO_8859_1)
         if (!raw.substring(0, min(raw.length, 1024)).contains("%PDF-")) return null
 
-        val objects = scanObjects(raw)
+        val objects = scanObjects(raw, deadline)
         if (objects.isEmpty()) return null
-        expandObjectStreams(objects, raw)
+        expandObjectStreams(objects, raw, deadline)
 
-        val rawPages = collectPages(objects)
+        val rawPages = collectPages(objects, deadline)
         if (rawPages.isEmpty()) return null
 
         val pages = ArrayList<String>()
@@ -325,12 +341,13 @@ internal object PdfText {
         var total = 0
         var truncated = false
         for (pi in rawPages) {
+            checkTime(deadline)
             if (pages.size >= MAX_PAGES || total >= MAX_CHARS) {
                 truncated = true
                 break
             }
             val pageNo = pages.size + 1
-            val result = extractPage(objects, raw, pi)
+            val result = extractPage(objects, raw, pi, deadline)
             val text = result.text
             val room = MAX_CHARS - total
             val kept = if (text.length > room) {
@@ -366,13 +383,16 @@ internal object PdfText {
         return first
     }
 
-    private fun scanObjects(raw: String): HashMap<Int, Obj> {
+    private fun scanObjects(raw: String, deadline: Long): HashMap<Int, Obj> {
         val out = HashMap<Int, Obj>()
         val objRe = Regex("(\\d+)\\s+(\\d+)\\s+obj\\b")
         val streamRe = Regex("\\bstream(?:\\r\\n|\\n|\\r)")
         val lengthRe = Regex("/Length\\s+(\\d+)(?!\\d)(?!\\s+\\d+\\s+R)")
         var lastEnd = 0
+        var matches = 0
         for (m in objRe.findAll(raw)) {
+            if ((++matches and 0x3FF) == 0) checkTime(deadline)
+            if (out.size >= MAX_OBJECTS) break
             if (m.range.first < lastEnd) continue
             val id = m.groupValues[1].toIntOrNull() ?: continue
             val start = m.range.last + 1
@@ -420,12 +440,14 @@ internal object PdfText {
         return out
     }
 
-    private fun expandObjectStreams(objects: HashMap<Int, Obj>, raw: String) {
+    private fun expandObjectStreams(objects: HashMap<Int, Obj>, raw: String, deadline: Long) {
         val outer = objects.values.filter { obj ->
             val type = valueOf(obj.body, "Type")
             type == "/ObjStm" || (obj.streamStart >= 0 && dictValue(obj.body, "N") != null && dictValue(obj.body, "First") != null)
         }
         for (obj in outer) {
+            checkTime(deadline)
+            if (objects.size >= MAX_OBJECTS) break
             val n = dictValue(obj.body, "N")?.toIntOrNull() ?: continue
             val first = dictValue(obj.body, "First")?.toIntOrNull() ?: continue
             if (n <= 0 || first < 0) continue
@@ -433,7 +455,8 @@ internal object PdfText {
             if (first > data.length) continue
             val head = data.substring(0, first)
             val nums = Regex("\\d+").findAll(head).mapNotNull { it.value.toIntOrNull() }.toList()
-            for (i in 0 until min(n, nums.size / 2)) {
+            val count = min(n, min(nums.size / 2, MAX_OBJECTS - objects.size))
+            for (i in 0 until count) {
                 val objId = nums[2 * i]
                 val off = nums[2 * i + 1]
                 val nextOff = if (i + 1 < n && 2 * (i + 1) + 1 < nums.size) {
@@ -751,8 +774,8 @@ internal object PdfText {
         return null
     }
 
-    private fun balanced(text: String, from: Int, open: String, close: String): String? {
-        if (!text.startsWith(open, from)) return null
+    private fun balanced(text: String, from: Int, open: String, close: String, recursion: Int = 0): String? {
+        if (recursion > 32 || !text.startsWith(open, from)) return null
         var i = from
         var depth = 0
         while (i < text.length) {
@@ -766,7 +789,7 @@ internal object PdfText {
                         depth++
                         i += 2
                     } else {
-                        val d = balanced(text, i, "<<", ">>") ?: return null
+                        val d = balanced(text, i, "<<", ">>", recursion + 1) ?: return null
                         i += d.length
                     }
                 } else {
@@ -779,7 +802,7 @@ internal object PdfText {
                     depth++
                     i++
                 } else {
-                    val a = balanced(text, i, "[", "]") ?: return null
+                    val a = balanced(text, i, "[", "]", recursion + 1) ?: return null
                     i += a.length
                 }
             } else if (c == ']' && open == "[") {
@@ -799,27 +822,35 @@ internal object PdfText {
 
     // ---------------------------------------------------------------- pages and fonts
 
-    private fun collectPages(objects: Map<Int, Obj>): List<PageInfo> {
+    private fun collectPages(objects: Map<Int, Obj>, deadline: Long): List<PageInfo> {
         val pages = ArrayList<PageInfo>()
         val seen = HashSet<Int>()
         val catalog = objects.values.firstOrNull { valueOf(it.body, "Type") == "/Catalog" }
         val root = catalog?.let { refId(valueOf(it.body, "Pages")) }
 
-        fun walk(id: Int, inherited: String?) {
-            if (!seen.add(id)) return
-            val obj = objects[id] ?: return
-            val type = valueOf(obj.body, "Type")
-            val res = resolveDict(objects, obj.body, "Resources") ?: inherited
-            if (type == "/Pages") {
-                for (kid in arrayRefs(objects, obj.body, "Kids")) walk(kid, res)
-            } else if (type == "/Page") {
-                pages.add(PageInfo(contentRefs(objects, obj.body), res))
+        if (root != null) {
+            val stack = ArrayDeque<Pair<Int, String?>>()
+            stack.addLast(root to null)
+            while (stack.isNotEmpty()) {
+                checkTime(deadline)
+                val (id, inherited) = stack.removeLast()
+                if (!seen.add(id)) continue
+                if (seen.size > MAX_OBJECTS) break
+                val obj = objects[id] ?: continue
+                val type = valueOf(obj.body, "Type")
+                val res = resolveDict(objects, obj.body, "Resources") ?: inherited
+                if (type == "/Pages") {
+                    val kids = arrayRefs(objects, obj.body, "Kids")
+                    for (i in kids.indices.reversed()) stack.addLast(kids[i] to res)
+                } else if (type == "/Page") {
+                    pages.add(PageInfo(contentRefs(objects, obj.body), res))
+                }
             }
         }
-        if (root != null) walk(root, null)
         if (pages.isEmpty()) {
             val fallbackRes = objects.values.firstNotNullOfOrNull { resolveDict(objects, it.body, "Resources") }
             for (obj in objects.values.sortedBy { it.id }) {
+                checkTime(deadline)
                 if (valueOf(obj.body, "Type") == "/Page") {
                     val res = resolveDict(objects, obj.body, "Resources") ?: fallbackRes
                     pages.add(PageInfo(contentRefs(objects, obj.body), res))
@@ -1103,15 +1134,18 @@ internal object PdfText {
         val bfChar = Regex("beginbfchar(.*?)endbfchar", RegexOption.DOT_MATCHES_ALL)
         for (block in bfChar.findAll(text)) {
             for (m in Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>").findAll(block.groupValues[1])) {
+                if (map.size >= 200_000) break
                 val src = m.groupValues[1]
                 maxCodeBytes = max(maxCodeBytes, (src.length + 1) / 2)
                 map[hexCode(src)] = unicodeOf(m.groupValues[2])
             }
+            if (map.size >= 200_000) break
         }
         val bfRange = Regex("beginbfrange(.*?)endbfrange", RegexOption.DOT_MATCHES_ALL)
         for (block in bfRange.findAll(text)) {
             val itemRe = Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*(?:\\[([^\\]]*)\\]|<([0-9A-Fa-f]+)>)")
             for (m in itemRe.findAll(block.groupValues[1])) {
+                if (map.size >= 200_000) break
                 val startHex = m.groupValues[1]
                 val endHex = m.groupValues[2]
                 maxCodeBytes = max(maxCodeBytes, max((startHex.length + 1) / 2, (endHex.length + 1) / 2))
@@ -1123,7 +1157,7 @@ internal object PdfText {
                     val items = Regex("<([0-9A-Fa-f]+)>").findAll(arrayBody).map { it.groupValues[1] }.toList()
                     var code = start
                     for (dst in items) {
-                        if (code > end) break
+                        if (code > end || map.size >= 200_000) break
                         map[code] = unicodeOf(dst)
                         code++
                     }
@@ -1137,6 +1171,7 @@ internal object PdfText {
                         bytes.lastOrNull()?.toInt()?.and(0xFF) ?: 0
                     }
                     for (code in start..end) {
+                        if (map.size >= 200_000) break
                         val b = if (bytes.size >= 2) {
                             prefix + byteArrayOf(((last shr 8) and 0xFF).toByte(), (last and 0xFF).toByte())
                         } else {
@@ -1147,6 +1182,7 @@ internal object PdfText {
                     }
                 }
             }
+            if (map.size >= 200_000) break
         }
         return map to if (maxCodeBytes >= 2) 2 else 1
     }
@@ -1192,15 +1228,17 @@ internal object PdfText {
 
     private class PageText(val text: String, val hasImages: Boolean)
 
-    private fun extractPage(objects: Map<Int, Obj>, raw: String, page: PageInfo): PageText {
+    private fun extractPage(objects: Map<Int, Obj>, raw: String, page: PageInfo, deadline: Long): PageText {
+        checkTime(deadline)
         val fonts = parseFonts(objects, raw, page.resources)
         val text = TextSink()
         var hasImages = false
         for (id in page.contents) {
+            checkTime(deadline)
             val obj = objects[id] ?: continue
             val data = decodeStream(obj, raw) ?: continue
             if (data.size > MAX_STREAM) continue
-            if (extractContent(objects, raw, String(data, Charsets.ISO_8859_1), fonts, page.resources, text, 0)) {
+            if (extractContent(objects, raw, String(data, Charsets.ISO_8859_1), fonts, page.resources, text, 0, deadline)) {
                 hasImages = true
             }
         }
@@ -1215,6 +1253,7 @@ internal object PdfText {
         resources: String?,
         out: TextSink,
         depth: Int,
+        deadline: Long,
     ): Boolean {
         var hasImages = false
         val xobjects by lazy { parseXObjects(objects, resources) }
@@ -1226,12 +1265,14 @@ internal object PdfText {
         var tx = 0f
         var ty = 0f
         var leading = 0f
+        var ops = 0
 
         fun addOperand(v: Any) {
             if (arrays.isEmpty()) operands.add(v) else arrays.last().add(v)
         }
 
         fun show(bytes: ByteArray) {
+            if (out.full) return
             val f = font
             val s: String
             val advance: Float
@@ -1255,6 +1296,7 @@ internal object PdfText {
         }
 
         while (true) {
+            if ((ops++ and 0x3FF) == 0) checkTime(deadline)
             val token = lexer.next() ?: break
             when (token) {
                 is ContentLexer.Tok.Num -> addOperand(token.v)
@@ -1290,6 +1332,7 @@ internal object PdfText {
                             if (arr != null) {
                                 out.place(tx, ty)
                                 for (item in arr) {
+                                    if (out.full) break
                                     when (item) {
                                         is ByteArray -> {
                                             val f = font
@@ -1383,6 +1426,7 @@ internal object PdfText {
                                                 formRes,
                                                 out,
                                                 depth + 1,
+                                                deadline,
                                             )
                                         ) {
                                             hasImages = true
@@ -1413,6 +1457,8 @@ internal object PdfText {
         private var lastAdvance = 0f
         private var hasPlaced = false
 
+        val full: Boolean get() = sb.length >= MAX_CHARS
+
         fun place(x: Float, y: Float) {
             if (!hasPlaced) {
                 lastX = x
@@ -1425,10 +1471,12 @@ internal object PdfText {
             val rawDx = x - lastX
             val gap = x - (lastX + lastAdvance)
             val space = max(1.5f, fontSize * 0.16f)
-            if (dy > max(2f, fontSize * 0.6f)) {
-                if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') sb.append('\n')
-            } else if ((gap > space || rawDx < -space) && sb.isNotEmpty() && !sb[sb.length - 1].isWhitespace()) {
-                sb.append(' ')
+            if (sb.length < MAX_CHARS) {
+                if (dy > max(2f, fontSize * 0.6f)) {
+                    if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') sb.append('\n')
+                } else if ((gap > space || rawDx < -space) && sb.isNotEmpty() && !sb[sb.length - 1].isWhitespace()) {
+                    sb.append(' ')
+                }
             }
             lastX = x
             lastY = y
@@ -1441,14 +1489,15 @@ internal object PdfText {
 
         fun add(s: String, advance: Float = 0f) {
             lastAdvance += advance
-            if (s.isEmpty()) return
+            if (s.isEmpty() || full) return
             val clean = s.replace("\r", "")
             if (clean.isEmpty()) return
-            sb.append(clean)
+            val room = MAX_CHARS - sb.length
+            if (clean.length <= room) sb.append(clean) else sb.append(clean, 0, room)
         }
 
         fun space() {
-            if (sb.isNotEmpty() && !sb[sb.length - 1].isWhitespace()) sb.append(' ')
+            if (sb.length < MAX_CHARS && sb.isNotEmpty() && !sb[sb.length - 1].isWhitespace()) sb.append(' ')
         }
     }
 

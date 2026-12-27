@@ -288,10 +288,52 @@ window.__readerInit = function (env) {
     }
   }
 
+  // Tells the app whether Reader mode can show a clean article here. The app shows the Reader
+  // icon in the address bar only when there is something to read on this page.
+  function isAvailable() {
+    if (!isTop) return false;
+    if (active) return true;
+    try {
+      var candidate = pickCandidate();
+      return !!candidate && textOf(candidate).length >= 120;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  var lastAvailable = null;
+  var lastUrl = '';
+  var lastCheck = 0;
+  function reportAvailability(force) {
+    if (!isTop) return;
+    var url = location.href;
+    var urlChanged = url !== lastUrl;
+    if (urlChanged) {
+      lastUrl = url;
+      lastAvailable = null;
+      lastCheck = 0;
+    }
+    var now = Date.now();
+    if (!force && !urlChanged && now - lastCheck < 1200) return;
+    lastCheck = now;
+    var available = isAvailable();
+    if (force || available !== lastAvailable) {
+      lastAvailable = available;
+      try {
+        port.postMessage({ type: 'reader_available', available: available });
+      } catch (e) {}
+    }
+  }
+
   // Escape also leaves reader mode, like the on-screen button.
   document.addEventListener('keydown', function (e) {
     if (active && e.key === 'Escape') setReader(false);
   }, true);
 
-  return { set: setReader, isActive: function () { return active; } };
+  return {
+    set: setReader,
+    isActive: function () { return active; },
+    available: isAvailable,
+    report: reportAvailability,
+  };
 };
