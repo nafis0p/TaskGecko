@@ -100,7 +100,7 @@ fun AiPrivacyScreen(vm: AgentViewModel) {
                     subtitle = "Include a project's instructions and project memory in chats filed in that project.",
                     checked = p.useProjectMemory,
                     onChange = { p.chooseUseProjectMemory(it) },
-                    icon = "folder",
+                    icon = "project",
                     fallback = "\ud83d\udcc1",
                 )
                 SettingsDivider()

@@ -151,7 +151,7 @@ internal fun AiPanel(
                                 editing = -1
                                 sheet = AiSheet.HISTORY
                             }
-                            MenuRow("Projects", icon = "folder", iconFallback = "\ud83d\udcc1") {
+                            MenuRow("Projects", icon = "project", iconFallback = "\ud83d\udcc1") {
                                 drawerOpen = false
                                 editing = -1
                                 sheet = AiSheet.PROJECTS

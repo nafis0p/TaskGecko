@@ -111,7 +111,7 @@ internal fun AiChatHistorySheet(vm: AgentViewModel, onBack: () -> Unit, onOpened
                     }
                     TextButton(onClick = { filing = c }) {
                         AppIcon(
-                            "folder",
+                            "project",
                             size = 16.dp,
                             fallback = "\ud83d\udcc1",
                             contentDescription = "Move chat to project",
@@ -235,7 +235,7 @@ internal fun AiProjectsSheet(vm: AgentViewModel, onBack: () -> Unit, onCloseShee
                 onClick = { showNew = true },
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             ) {
-                AppIcon("folder", size = 18.dp, fallback = "\ud83d\udcc1")
+                AppIcon("project", size = 18.dp, fallback = "\ud83d\udcc1")
                 Spacer(Modifier.width(6.dp))
                 Text("New project")
             }
@@ -249,7 +249,7 @@ internal fun AiProjectsSheet(vm: AgentViewModel, onBack: () -> Unit, onCloseShee
             if (projects.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     EmptyState(
-                        icon = "folder",
+                        icon = "project",
                         title = "No projects yet",
                         message = "Create a project to keep related chats and facts together.",
                     )
@@ -338,7 +338,7 @@ private fun ProjectCard(
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AppIcon("folder", size = 20.dp, tint = cs.primary, fallback = "\ud83d\udcc1")
+                AppIcon("project", size = 20.dp, tint = cs.primary, fallback = "\ud83d\udcc1")
                 Spacer(Modifier.width(8.dp))
                 Text(
                     project.name,
@@ -391,7 +391,7 @@ private fun ProjectDetail(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AppIcon("folder", size = 24.dp, tint = cs.primary, fallback = "\ud83d\udcc1")
+                AppIcon("project", size = 24.dp, tint = cs.primary, fallback = "\ud83d\udcc1")
                 Spacer(Modifier.width(8.dp))
                 Text(
                     project.name,
