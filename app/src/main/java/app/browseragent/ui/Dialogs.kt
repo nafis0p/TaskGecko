@@ -1,6 +1,7 @@
 package app.browseragent.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,16 +23,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.browseragent.agent.AgentViewModel
 import app.browseragent.agent.PdfHub
+import app.browseragent.agent.RagModes
 import app.browseragent.agent.Transcript
 import app.browseragent.agent.VideoHub
 import app.browseragent.browser.AppLinkHub
 import app.browseragent.browser.BrowserController
 import app.browseragent.browser.Login
 import app.browseragent.browser.LoginHub
+import app.browseragent.browser.OfficialPlugins
+import app.browseragent.llm.embeddingReadyProviders
+import app.browseragent.llm.embeddingRouteSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -83,10 +89,10 @@ internal fun GlobalDialogs(vm: AgentViewModel, browser: BrowserController, onOpe
     AiLinkDialog()
 
     // The Ask AI button on a video was tapped.
-    AskVideoDialog(vm, onOpenAi)
+    AskVideoDialog(vm, browser, onOpenAi)
 
     // The Ask about PDF action was tapped.
-    AskPdfDialog(vm, onOpenAi)
+    AskPdfDialog(vm, browser, onOpenAi)
 
     // After a login: keep the password?
     SavePasswordDialog()
@@ -152,13 +158,103 @@ private fun AiLinkDialog() {
  * still ask using the description of the video (and the AI is told that this is all it has).
  */
 @Composable
-private fun AskVideoDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
+private fun RagModeChooser(mode: String, onMode: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Search mode", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((key, label) in listOf(
+                RagModes.AUTO to "Auto",
+                RagModes.TEXT to "Normal text search",
+                RagModes.VECTOR to "Vector search RAG",
+            )) {
+                val selected = mode == key
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
+                    contentColor = if (selected) cs.onPrimary else cs.onSurface,
+                    border = if (selected) null else BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.weight(1f).clickable { onMode(key) },
+                ) {
+                    Box(
+                        Modifier.heightIn(min = 40.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RagStatusLine(mode: String, ready: Boolean, readySummary: String) {
+    val cs = MaterialTheme.colorScheme
+    val missing = mode == RagModes.VECTOR && !ready
+    Text(
+        when {
+            missing ->
+                "Vector search needs an embedding model. Add one under Settings > AI settings > " +
+                    "Providers & models (Embedding model), then save. Or choose Auto or Normal text."
+            mode == RagModes.VECTOR ->
+                "Vector search RAG uses " + readySummary + ". Document chunks and your question are sent " +
+                    "to that provider for embeddings; the index stays in memory."
+            mode == RagModes.AUTO && ready ->
+                "Auto uses Vector search RAG with " + readySummary + " when it works, and falls back to " +
+                    "Normal text search."
+            mode == RagModes.AUTO ->
+                "Auto uses Normal text search until an embedding model is added under Settings > AI settings > " +
+                    "Providers & models."
+            else ->
+                "Normal text search finds matching words and phrases in the video captions or PDF text. " +
+                    "It makes no embedding requests."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (missing) cs.error else cs.onSurfaceVariant,
+    )
+}
+
+private fun ragModeHiddenNote(mode: String, subject: String, tool: String, ready: Boolean, readySummary: String): String =
+    when (mode) {
+        RagModes.VECTOR ->
+            "[Ask AI RAG mode: Vector search RAG (embedding model ready: " +
+                readySummary.ifBlank { "configured" } + "). The app runs semantic vector search for " +
+                tool + " on this " + subject + ". If it reports an embedding error, do not claim vector search " +
+                "ran: tell the user clearly and suggest Normal text search, Auto, or fixing the embedding model " +
+                "in Settings > AI settings > Providers & models.]"
+        RagModes.TEXT ->
+            "[Ask AI RAG mode: Normal text search. " + tool + " uses keyword matching on this " +
+                subject + "; no embedding calls are made.]"
+        else -> if (ready) {
+            "[Ask AI RAG mode: Auto. " + tool + " tries Vector search RAG with " + readySummary +
+                " and falls back to Normal text search if embeddings are unavailable or fail. Mention which " +
+                "path was used when it matters.]"
+        } else {
+            "[Ask AI RAG mode: Auto, but no embedding model is configured, so " + tool +
+                " uses Normal text search on this " + subject + ".]"
+        }
+    }
+
+@Composable
+private fun AskVideoDialog(vm: AgentViewModel, browser: BrowserController, onOpenAi: () -> Unit) {
     val target = VideoHub.asking ?: return
     val scope = rememberCoroutineScope()
     var question by remember(target) { mutableStateOf("") }
     var busy by remember(target) { mutableStateOf(false) }
     var error by remember(target) { mutableStateOf<String?>(null) }
     var fallback by remember(target) { mutableStateOf("") }
+    val ragInstalled = browser.extensions.isActive(OfficialPlugins.RAG_ID)
+    val readyProviders = embeddingReadyProviders(vm.providers)
+    val vectorReady = readyProviders.isNotEmpty()
+    val readySummary = embeddingRouteSummary(vm.providers)
+    val mode = if (ragInstalled) RagModes.normalize(vm.ragMode) else RagModes.TEXT
 
     val privateBlocked = target.tab.isPrivate && !vm.prefs.aiInPrivate
     if (privateBlocked || !vm.prefs.agentEnabled) {
@@ -183,6 +279,11 @@ private fun AskVideoDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
         if (busy) return
         if (vm.running) {
             error = "The AI is busy with another request. Wait for it to finish, or stop it."
+            return
+        }
+        if (ragInstalled && mode == RagModes.VECTOR && !vectorReady) {
+            error = "Vector search needs an embedding model. Add one under Settings > AI settings > " +
+                "Providers & models, or switch to Auto or Normal text."
             return
         }
 
@@ -219,11 +320,17 @@ private fun AskVideoDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
             VideoHub.show(t)
             VideoHub.dismiss()
             onOpenAi()
+            val ragNote = if (ragInstalled) {
+                "\n" + ragModeHiddenNote(mode, "video", "video_search", vectorReady, readySummary)
+            } else {
+                ""
+            }
             vm.send(
                 q,
                 "[The user tapped Ask AI on a video, and the app has read its captions. " + t.info() +
                     "\nYou already have the title, length and outline above, so do not call video_info. " +
-                    "video_search, video_skim and video_read work on this video. Read only the parts you need.]",
+                    "video_search, video_skim and video_read work on this video. Read only the parts you need." +
+                    ragNote + "]",
             )
         }
     }
@@ -245,6 +352,17 @@ private fun AskVideoDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
                         Text("Reading the captions\u2026")
                     }
                 } else {
+                    if (ragInstalled) {
+                        RagModeChooser(mode = mode, onMode = { vm.chooseRagMode(it) })
+                        RagStatusLine(mode, vectorReady, readySummary)
+                    } else {
+                        Text(
+                            "Install the official Ask AI RAG plugin under Extensions to choose Auto, Normal text " +
+                                "search and Vector search RAG modes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         AssistChip(onClick = { go("Summarize this video.") }, label = { Text("Summarize") })
                         AssistChip(
@@ -280,7 +398,7 @@ private fun AskVideoDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
         confirmButton = {
             if (!busy) {
                 TextButton(
-                    enabled = question.isNotBlank(),
+                    enabled = question.isNotBlank() && !(ragInstalled && mode == RagModes.VECTOR && !vectorReady),
                     onClick = { go(question.trim()) },
                 ) {
                     AppIcon("sparkles", size = 18.dp, fallback = "\u2728")
@@ -300,13 +418,18 @@ private fun AskVideoDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
  * using only the title and address of the PDF (and the AI is told that this is all it has).
  */
 @Composable
-private fun AskPdfDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
+private fun AskPdfDialog(vm: AgentViewModel, browser: BrowserController, onOpenAi: () -> Unit) {
     val target = PdfHub.asking ?: return
     val scope = rememberCoroutineScope()
     var question by remember(target) { mutableStateOf("") }
     var busy by remember(target) { mutableStateOf(false) }
     var error by remember(target) { mutableStateOf<String?>(null) }
     var canUseDetails by remember(target) { mutableStateOf(false) }
+    val ragInstalled = browser.extensions.isActive(OfficialPlugins.RAG_ID)
+    val readyProviders = embeddingReadyProviders(vm.providers)
+    val vectorReady = readyProviders.isNotEmpty()
+    val readySummary = embeddingRouteSummary(vm.providers)
+    val mode = if (ragInstalled) RagModes.normalize(vm.ragMode) else RagModes.TEXT
 
     val privateBlocked = target.tab.isPrivate && !vm.prefs.aiInPrivate
     if (privateBlocked || !vm.prefs.agentEnabled) {
@@ -331,6 +454,11 @@ private fun AskPdfDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
         if (busy) return
         if (vm.running) {
             error = "The AI is busy with another request. Wait for it to finish, or stop it."
+            return
+        }
+        if (ragInstalled && mode == RagModes.VECTOR && !vectorReady) {
+            error = "Vector search needs an embedding model. Add one under Settings > AI settings > " +
+                "Providers & models, or switch to Auto or Normal text."
             return
         }
         val ask = q.trim().ifBlank { "What is this PDF about?" }
@@ -364,11 +492,17 @@ private fun AskPdfDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
                 PdfHub.show(doc)
                 PdfHub.dismiss()
                 onOpenAi()
+                val ragNote = if (ragInstalled) {
+                    "\n" + ragModeHiddenNote(mode, "PDF", "pdf_search", vectorReady, readySummary)
+                } else {
+                    ""
+                }
                 vm.send(
                     ask,
                     "[The user tapped Ask about PDF, and the app extracted the PDF's selectable text. " + doc.info() +
                         "\nYou already have the title, page count and outline above, so do not call pdf_info. " +
-                        "pdf_search and pdf_read work on this PDF. Read only the pages you need.]",
+                        "pdf_search and pdf_read work on this PDF. Read only the pages you need." +
+                        ragNote + "]",
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -397,6 +531,17 @@ private fun AskPdfDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
                         Text("Reading the PDF\u2026")
                     }
                 } else {
+                    if (ragInstalled) {
+                        RagModeChooser(mode = mode, onMode = { vm.chooseRagMode(it) })
+                        RagStatusLine(mode, vectorReady, readySummary)
+                    } else {
+                        Text(
+                            "Install the official Ask AI RAG plugin under Extensions to choose Auto, Normal text " +
+                                "search and Vector search RAG modes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         AssistChip(onClick = { go("Summarize this PDF.") }, label = { Text("Summarize") })
                         AssistChip(
@@ -432,7 +577,8 @@ private fun AskPdfDialog(vm: AgentViewModel, onOpenAi: () -> Unit) {
         confirmButton = {
             if (!busy) {
                 TextButton(
-                    enabled = question.isNotBlank(),
+                    enabled = question.isNotBlank() &&
+                        !(ragInstalled && mode == RagModes.VECTOR && !vectorReady),
                     onClick = { go(question) },
                 ) {
                     AppIcon("sparkles", size = 18.dp, fallback = "\u2728")

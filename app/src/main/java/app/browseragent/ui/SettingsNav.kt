@@ -71,7 +71,7 @@ private fun headerOf(p: SPage): PageHeader = when (p) {
     SPage.PROVIDERS -> PageHeader("Providers & models", "API keys and fallback routes", "key", "\ud83d\udd11")
     SPage.FRAMEWORK -> PageHeader("Agent framework", "Single agent or a team of three", "extension", "\ud83e\udde9")
     SPage.PROMPT -> PageHeader("Instructions & data", "System prompt and personal placeholders", "new_chat", "\u2728")
-    SPage.MCP -> PageHeader("MCP servers", "Extra tools for the AI", "open_in_app", "\u2197")
+    SPage.MCP -> PageHeader("MCP connectors", "Discovery, sign-in and extra tools for the AI", "open_in_app", "\u2197")
     SPage.PRIVACY -> PageHeader("Behaviour & privacy", "What the AI may do and learn", "sheild", "\ud83d\udee1\ufe0f")
     SPage.ABOUT -> PageHeader("About", "Version, updates and help", "info", "\u2139\ufe0f")
 }
@@ -199,8 +199,8 @@ private val AI_SECTIONS = listOf(
             ),
             HubEntry(
                 SPage.MCP,
-                "MCP servers",
-                "Extra tools for the AI",
+                "MCP connectors",
+                "Search remote connectors, sign in with OAuth or add a custom server. Extra tools for the AI",
                 "open_in_app",
                 "\u2197",
             ),
@@ -238,6 +238,7 @@ fun SettingsNav(
     onOpenUrl: (String) -> Unit,
     onExit: () -> Unit,
     start: SettingsStart = SettingsStart.HOME,
+    onOpenOAuthUrl: (String) -> Unit = onOpenUrl,
 ) {
     var page by remember(start) {
         mutableStateOf(
@@ -271,7 +272,7 @@ fun SettingsNav(
                     SPage.PROVIDERS -> ProvidersScreen(vm)
                     SPage.FRAMEWORK -> TeamSettingsScreen(vm)
                     SPage.PROMPT -> SettingsScreen(vm)
-                    SPage.MCP -> McpScreen(vm)
+                    SPage.MCP -> McpScreen(vm, onOpenOAuthUrl)
                     SPage.PRIVACY -> AiPrivacyScreen(vm)
                     SPage.ABOUT -> AboutSettings(onOpenUrl)
                 }

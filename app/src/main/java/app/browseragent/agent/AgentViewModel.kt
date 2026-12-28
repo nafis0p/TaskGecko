@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,18 +19,27 @@ import app.browseragent.data.ChatStore
 import app.browseragent.data.MemoryItem
 import app.browseragent.data.MemoryStore
 import app.browseragent.data.HistoryStore
+import app.browseragent.data.McpServer
 import app.browseragent.data.ModelAlias
 import app.browseragent.data.Provider
 import app.browseragent.data.Shortcut
 import app.browseragent.data.Store
+import app.browseragent.llm.EmbeddingClient
 import app.browseragent.llm.LlmRouter
 import app.browseragent.llm.Thinking
 import app.browseragent.mcp.McpHub
+import app.browseragent.mcp.McpOAuthService
+import app.browseragent.mcp.McpProbe
+import app.browseragent.mcp.McpProbeResult
+import app.browseragent.mcp.McpRegistry
+import app.browseragent.mcp.McpRegistryServer
 import app.browseragent.mcp.McpTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -48,7 +58,19 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
     private val router = LlmRouter(store, http)
-    private val hub = McpHub(http)
+    private val embeddings = EmbeddingClient(store, http)
+
+    /** MCP requests never follow redirects, so custom auth headers cannot leak to another host. */
+    private val mcpHttp = http.newBuilder()
+        .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+    private val mcpRegistryHttp = http.newBuilder()
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val mcpOAuth = McpOAuthService(http, store)
+    private val hub = McpHub(mcpHttp, mcpOAuth)
 
     private var browser: BrowserController? = null
     private var agent: Agent? = null
@@ -110,6 +132,17 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     var activeAlias by mutableStateOf(store.activeAlias)
         private set
 
+    /** Ask AI RAG mode chosen in the last PDF/video dialog: auto, text or vector. */
+    var ragMode by mutableStateOf(RagModes.normalize(store.ragMode))
+        private set
+
+    /** Result of the last embedding model test in Providers & models. */
+    var embeddingTestStatus by mutableStateOf("")
+        private set
+
+    var embeddingTesting by mutableStateOf(false)
+        private set
+
     /** True when at least one route of the active model can think. */
     val deepThinkSupported: Boolean
         get() = Thinking.supportsAlias(providers, aliases, activeAlias)
@@ -139,6 +172,165 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     var mcpTools by mutableStateOf<Map<String, List<McpTool>>>(emptyMap())
         private set
 
+    /** Last connection error per server id (for example an OAuth sign-in or key problem). */
+    var mcpErrors by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    /** Servers whose OAuth token is saved on this device. */
+    var mcpSignedInIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Server id while its OAuth sign-in tab is open. */
+    var mcpOauthBusy by mutableStateOf<String?>(null)
+        private set
+
+    /** A short message about the last connector action or sign-in. */
+    var mcpOauthMessage by mutableStateOf("")
+        private set
+
+    /** Changes when connectors or tokens change, so the MCP screen can refresh from the store. */
+    var mcpRevision by mutableIntStateOf(0)
+        private set
+
+    private var mcpOauthJob: Job? = null
+
+    init {
+        refreshMcpAuthState()
+    }
+
+    private fun refreshMcpAuthState() {
+        mcpSignedInIds = store.mcpServers
+            .filter { store.loadMcpToken(it.id)?.accessToken?.isNotBlank() == true }
+            .map { it.id }
+            .toSet()
+    }
+
+    /** Searches the MCP Registry for remote Streamable HTTP connectors. */
+    suspend fun searchMcpConnectors(query: String): List<McpRegistryServer> =
+        McpRegistry.search(mcpRegistryHttp, query)
+
+    /** Checks a not-yet-saved connector and says whether it needs no key, OAuth or an API key. */
+    suspend fun probeMcpCandidate(server: McpServer): McpProbeResult =
+        McpProbe.probe(server, mcpHttp, mcpOAuth)
+
+    /** Saves edits, forgets tokens of removed servers and drops cached connections. */
+    fun setMcpServers(list: List<McpServer>) {
+        val before = store.mcpServers.map { it.id }.toSet()
+        store.mcpServers = list
+        val keep = list.map { it.id }.toSet()
+        for (id in before - keep) {
+            store.clearMcpToken(id)
+            mcpErrors = mcpErrors - id
+        }
+        hub.clearAll()
+        refreshMcpAuthState()
+        mcpRevision++
+    }
+
+    /** Adds a connector after the dialog checked it; OAuth connectors are enabled after sign-in succeeds. */
+    fun addMcpServer(server: McpServer, startSignIn: Boolean, onOpenUrl: (String) -> Unit) {
+        val existing = store.mcpServers
+        if (existing.any { it.id == server.id }) return
+        val saved = server.copy(enabled = !startSignIn)
+        store.mcpServers = existing + saved
+        hub.clear(server.id)
+        refreshMcpAuthState()
+        mcpRevision++
+        if (startSignIn) {
+            signInMcp(saved.id, onOpenUrl)
+        } else {
+            mcpOauthMessage = "Added " + saved.name + "."
+            testMcp()
+        }
+    }
+
+    /** Starts (or retries) OAuth sign-in for a saved connector. */
+    fun signInMcp(serverId: String, onOpenUrl: (String) -> Unit) {
+        if (mcpOauthBusy != null) {
+            mcpOauthMessage = "Another sign-in is already in progress. Cancel it first."
+            return
+        }
+        val server = store.mcpServers.firstOrNull { it.id == serverId } ?: return
+        mcpOauthBusy = serverId
+        mcpOauthMessage = "Checking sign-in options..."
+        mcpOauthJob = viewModelScope.launch {
+            try {
+                // Send a real MCP request first so the server can return its WWW-Authenticate
+                // challenge (some OAuth servers only reveal their metadata URL there).
+                val probe = withContext(Dispatchers.IO) {
+                    McpProbe.probe(
+                        server.copy(headerName = "", headerValue = ""),
+                        mcpHttp,
+                        mcpOAuth,
+                    )
+                }
+                val discovery = probe.discovery ?: withContext(Dispatchers.IO) {
+                    mcpOAuth.discover(
+                        server.url,
+                        "",
+                        server.extraHeaders.filterKeys { !it.equals("Authorization", ignoreCase = true) },
+                    )
+                }
+                if (discovery == null) {
+                    mcpOauthMessage = "This server did not advertise OAuth sign-in. Add an API key or header instead."
+                    return@launch
+                }
+                if (discovery.registrationEndpoint.isBlank()) {
+                    mcpOauthMessage = "This server uses OAuth, but its provider doesn't allow automatic app sign-in. " +
+                        "Add an API key or token instead."
+                    return@launch
+                }
+                if (!server.oauthAvailable) {
+                    store.mcpServers = store.mcpServers.map {
+                        if (it.id == serverId) it.copy(oauthAvailable = true) else it
+                    }
+                    mcpRevision++
+                }
+                mcpOauthMessage = "Waiting for sign-in in the browser tab..."
+                mcpOAuth.authorize(server, discovery) { url ->
+                    withContext(Dispatchers.Main.immediate) { onOpenUrl(url) }
+                }
+                store.mcpServers = store.mcpServers.map {
+                    if (it.id == serverId) it.copy(enabled = true) else it
+                }
+                hub.clear(serverId)
+                mcpErrors = mcpErrors - serverId
+                refreshMcpAuthState()
+                mcpRevision++
+                mcpOauthMessage = "Signed in to " + server.name + "."
+                testMcp()
+            } catch (e: CancellationException) {
+                mcpOauthMessage = "Sign-in cancelled."
+            } catch (e: Exception) {
+                mcpOauthMessage = "Sign-in failed: " + (e.message ?: e.javaClass.simpleName)
+                refreshMcpAuthState()
+                mcpRevision++
+            } finally {
+                mcpOauthBusy = null
+                mcpOauthJob = null
+            }
+        }
+    }
+
+    fun cancelMcpOAuth() {
+        mcpOauthJob?.cancel()
+        mcpOauthMessage = "Sign-in cancelled."
+    }
+
+    /** Removes a connector's OAuth tokens and disables it until the user signs in again. */
+    fun signOutMcp(serverId: String) {
+        val server = store.mcpServers.firstOrNull { it.id == serverId } ?: return
+        store.clearMcpToken(serverId)
+        store.mcpServers = store.mcpServers.map {
+            if (it.id == serverId) it.copy(enabled = false) else it
+        }
+        hub.clear(serverId)
+        mcpErrors = mcpErrors - serverId
+        refreshMcpAuthState()
+        mcpRevision++
+        mcpOauthMessage = "Signed out of " + server.name + ". Tap Sign in to reconnect."
+    }
+
     // Appearance and browser settings (observable so the UI updates at once).
     // The functions that change them are named with the prefixes choose or save on purpose: a
     // function called setAccent would clash with the generated setter of the property.
@@ -161,6 +353,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
             b.onPageLoaded = { url, title -> history.record(url, title) }
             val a = Agent(
                 router = router,
+                embeddings = embeddings,
                 browser = b,
                 hub = hub,
                 store = store,
@@ -609,7 +802,33 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         store.aliases = newAliases
         this.providers = providers
         aliases = newAliases
+        embeddingTestStatus = ""
+        RagEngine.clear()
         if (newAliases.none { it.name == activeAlias }) setActive(newAliases.firstOrNull()?.name)
+    }
+
+    fun chooseRagMode(mode: String) {
+        val clean = RagModes.normalize(mode)
+        ragMode = clean
+        store.ragMode = clean
+    }
+
+    /** Tests every provider that has an embedding model, using the current unsaved fields. */
+    fun testEmbeddings(providers: List<Provider> = store.providers) {
+        if (embeddingTesting) return
+        embeddingTesting = true
+        embeddingTestStatus = "Testing embedding models..."
+        viewModelScope.launch {
+            try {
+                embeddingTestStatus = embeddings.test(providers)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                embeddingTestStatus = "Embedding test failed: " + (e.message ?: e.toString())
+            } finally {
+                embeddingTesting = false
+            }
+        }
     }
 
     fun chooseTheme(mode: String) {
@@ -638,10 +857,13 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         viewModelScope.launch {
             mcpStatus = "Connecting..."
             val lines = ArrayList<String>()
+            val errors = LinkedHashMap<String, String>()
             val servers = store.mcpServers.filter { it.enabled }
-            val entries = hub.load(servers, verbose = true) { lines.add(it) }
+            val entries = hub.load(servers, verbose = true, errors = errors) { lines.add(it) }
             val byServer = entries.groupBy { it.serverId }
             mcpTools = servers.associate { s -> s.id to (byServer[s.id]?.map { it.tool } ?: emptyList()) }
+            mcpErrors = errors
+            refreshMcpAuthState()
             mcpStatus = if (lines.isEmpty()) "No enabled servers." else lines.joinToString("\n")
         }
     }

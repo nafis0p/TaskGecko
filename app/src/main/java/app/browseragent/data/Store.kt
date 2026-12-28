@@ -44,7 +44,7 @@ val ACCENTS: List<Accent> = listOf(
 )
 
 /** Settings persisted in encrypted shared preferences (keys never stored in plain text). */
-class Store(context: Context) {
+class Store(context: Context) : McpTokenStore {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -77,6 +77,19 @@ class Store(context: Context) {
     var mcpServers: List<McpServer>
         get() = load("mcp", mcpSer) ?: emptyList()
         set(value) = save("mcp", mcpSer, value)
+
+    private fun mcpTokenKey(serverId: String) = "mcp_oauth_$serverId"
+
+    override fun loadMcpToken(serverId: String): McpOAuthTokens? =
+        load(mcpTokenKey(serverId), McpOAuthTokens.serializer())
+
+    override fun saveMcpToken(serverId: String, tokens: McpOAuthTokens) {
+        save(mcpTokenKey(serverId), McpOAuthTokens.serializer(), tokens)
+    }
+
+    override fun clearMcpToken(serverId: String) {
+        prefs.edit().remove(mcpTokenKey(serverId)).apply()
+    }
 
     /** Private values (email, password, phone, card...) the AI can only use through placeholders. */
     var vault: Map<String, String>
@@ -160,6 +173,13 @@ class Store(context: Context) {
         get() = prefs.getString("homepage", "") ?: ""
         set(value) {
             prefs.edit().putString("homepage", value).apply()
+        }
+
+    /** Last search mode chosen for Ask AI on videos and PDFs: auto, text or vector. */
+    var ragMode: String
+        get() = prefs.getString("rag_mode", "auto") ?: "auto"
+        set(value) {
+            prefs.edit().putString("rag_mode", value).apply()
         }
 
     /** A key of SEARCH_ENGINES, or "custom". */

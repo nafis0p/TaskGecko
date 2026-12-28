@@ -13,19 +13,30 @@ data class McpEntry(
 )
 
 /** Connects to the enabled MCP servers and exposes their tools (cached between runs). */
-class McpHub(private val http: OkHttpClient) {
+class McpHub(
+    private val http: OkHttpClient,
+    private val oauth: McpOAuthService? = null,
+) {
     private val cache = HashMap<String, McpClient>()
+
+    private fun keyOf(s: McpServer): String {
+        val extra = s.extraHeaders.entries
+            .sortedBy { it.key }
+            .joinToString(";") { it.key + "=" + it.value }
+        return listOf(s.id, s.url, s.headerName, s.headerValue, extra).joinToString("|")
+    }
 
     suspend fun load(
         servers: List<McpServer>,
         verbose: Boolean = false,
+        errors: MutableMap<String, String>? = null,
         log: (String) -> Unit,
     ): List<McpEntry> {
         val out = ArrayList<McpEntry>()
         for (s in servers) {
-            val key = listOf(s.id, s.url, s.headerName, s.headerValue).joinToString("|")
+            val key = keyOf(s)
             try {
-                val c = cache.getOrPut(key) { McpClient(s, http) }
+                val c = cache.getOrPut(key) { McpClient(s, http, oauth) }
                 val fresh = !c.connected
                 val tools = if (fresh) c.connect() else c.tools
                 if (fresh || verbose) log("MCP " + s.name + ": " + tools.size + " tools")
@@ -34,10 +45,21 @@ class McpHub(private val http: OkHttpClient) {
                 throw e
             } catch (e: Exception) {
                 cache.remove(key)
-                log("MCP " + s.name + " failed: " + e.message)
+                val message = e.message ?: e.javaClass.simpleName
+                errors?.put(s.id, message)
+                log("MCP " + s.name + " failed: " + message)
             }
         }
         return out
+    }
+
+    /** Forgets cached connections for one server (after a sign-in, sign-out or edit). */
+    fun clear(serverId: String) {
+        cache.keys.removeAll { it.startsWith(serverId + "|") }
+    }
+
+    fun clearAll() {
+        cache.clear()
     }
 
     private fun exposedName(server: String, tool: String): String =

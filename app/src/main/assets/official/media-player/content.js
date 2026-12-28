@@ -7,6 +7,8 @@
   var states = [];
   var preferredSpeed = 1;
   var preferredLoop = false;
+  // The browser's native controls are kept by default. "custom" switches to the plugin's player.
+  var preferredMode = 'native';
   var observedRoots = [];
   var toastHost = null;
   var toastTimer = 0;
@@ -188,13 +190,17 @@
 
   function savePrefs() {
     try {
-      browser.storage.local.set({ baMediaSpeed: preferredSpeed, baMediaLoop: preferredLoop });
+      browser.storage.local.set({
+        baMediaSpeed: preferredSpeed,
+        baMediaLoop: preferredLoop,
+        baMediaMode: preferredMode,
+      });
     } catch (e) {}
   }
 
   function loadPrefs() {
     try {
-      var p = browser.storage.local.get(['baMediaSpeed', 'baMediaLoop']);
+      var p = browser.storage.local.get(['baMediaSpeed', 'baMediaLoop', 'baMediaMode']);
       if (p && p.then) {
         p.then(function (v) {
           if (!v) return;
@@ -202,7 +208,17 @@
             preferredSpeed = v.baMediaSpeed;
             applySpeedEverywhere();
           }
-          if (typeof v.baMediaLoop === 'boolean') preferredLoop = v.baMediaLoop;
+          if (typeof v.baMediaLoop === 'boolean') {
+            preferredLoop = v.baMediaLoop;
+            for (var j = 0; j < states.length; j++) {
+              try { states[j].el.loop = preferredLoop; } catch (e) {}
+              updateState(states[j]);
+            }
+          }
+          if (v.baMediaMode === 'custom' || v.baMediaMode === 'native') {
+            preferredMode = v.baMediaMode;
+            applyModeEverywhere();
+          }
         }, function () {});
       }
     } catch (e) {}
@@ -230,7 +246,7 @@
       '  font: 12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;',
       '  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);',
       '}',
-      '.ba-wrap.full .ba-panel { display: flex; }',
+      '.ba-wrap.custom .ba-panel { display: flex; }',
       '.ba-row { display: flex; align-items: center; gap: 6px; min-width: 0; }',
       '.ba-row.actions { flex-wrap: wrap; }',
       '.ba-btn {',
@@ -246,10 +262,28 @@
       '.ba-time { font-variant-numeric: tabular-nums; font-size: 11px; color: #d8d8e6; white-space: nowrap; }',
       '.ba-seek { flex: 1; min-width: 40px; height: 20px; margin: 0; accent-color: #ff8a3d; cursor: pointer; }',
       '.ba-vol { width: 58px; height: 20px; margin: 0; accent-color: #ff8a3d; cursor: pointer; }',
-      '.ba-mini { position: absolute; top: 8px; right: 8px; display: none; gap: 5px; pointer-events: auto; }',
-      '.ba-wrap.mini .ba-mini { display: flex; }',
-      '.ba-mini .ba-btn { background: rgba(16,16,24,.86); border: 1px solid rgba(255,255,255,.2);',
-      '  box-shadow: 0 2px 8px rgba(0,0,0,.35); min-width: 32px; height: 32px; border-radius: 10px; }',
+      '.ba-trigger {',
+      '  position: absolute; top: 6px; right: 6px; z-index: 5; display: none;',
+      '  pointer-events: auto; width: 30px; height: 30px; min-width: 30px; padding: 0; border-radius: 50%;',
+      '  background: rgba(16,16,24,.82); border: 1px solid rgba(255,255,255,.25);',
+      '  box-shadow: 0 2px 8px rgba(0,0,0,.4); font-size: 15px;',
+      '}',
+      '.ba-wrap.native .ba-trigger, .ba-wrap.custom .ba-trigger { display: inline-flex; }',
+      '.ba-wrap.settings-open .ba-trigger { background: #ff8a3d; color: #17130f; }',
+      '.ba-settings {',
+      '  position: fixed; left: 8px; right: 8px; bottom: 8px; max-height: 68vh; overflow-y: auto;',
+      '  display: none; pointer-events: auto; color: #fff; background: rgba(16,16,24,.97);',
+      '  border: 1px solid rgba(255,255,255,.16); border-radius: 14px;',
+      '  box-shadow: 0 10px 34px rgba(0,0,0,.55); padding: 10px; z-index: 25;',
+      '  font: 12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;',
+      '}',
+      '.ba-wrap.settings-open .ba-settings { display: block; }',
+      '.ba-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }',
+      '.ba-settings-title { font-weight: 700; font-size: 13px; }',
+      '.ba-mode-note { color: #b9b9cc; font-size: 11px; margin-bottom: 6px; }',
+      '.ba-mode-btn { width: 100%; height: 34px; margin-bottom: 8px; font-weight: 600; }',
+      '.ba-settings-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }',
+      '.ba-settings-label { color: #b9b9cc; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; margin-top: 9px; }',
       '.ba-sheet {',
       '  position: fixed; left: 8px; right: 8px; bottom: 8px; max-height: 62vh; overflow-y: auto;',
       '  display: none; pointer-events: auto; color: #fff; background: rgba(16,16,24,.97);',
@@ -290,8 +324,11 @@
     style.textContent = css();
     root.appendChild(style);
     var wrap = document.createElement('div');
-    wrap.className = 'ba-wrap';
+    wrap.className = 'ba-wrap native';
     root.appendChild(wrap);
+
+    var trigger = makeButton('\u2699', 'Player settings', 'ba-trigger');
+    wrap.appendChild(trigger);
 
     var panel = document.createElement('div');
     panel.className = 'ba-panel';
@@ -344,17 +381,59 @@
 
     panel.appendChild(row1);
     panel.appendChild(row2);
-    wrap.appendChild(panel);
 
-    var mini = document.createElement('div');
-    mini.className = 'ba-mini';
-    var miniDl = makeButton('\u2b07', 'Download video', '');
-    var miniCopy = makeButton('\u29c9', 'Copy media link', '');
-    var miniLinks = makeButton('\u2630', 'Media links', '');
-    mini.appendChild(miniDl);
-    mini.appendChild(miniCopy);
-    mini.appendChild(miniLinks);
-    wrap.appendChild(mini);
+    var settingsEl = document.createElement('div');
+    settingsEl.className = 'ba-settings';
+    var setHead = document.createElement('div');
+    setHead.className = 'ba-settings-head';
+    var setTitle = document.createElement('div');
+    setTitle.className = 'ba-settings-title';
+    setTitle.textContent = 'Player settings';
+    var setClose = makeButton('\u2715', 'Close settings', '');
+    setHead.appendChild(setTitle);
+    setHead.appendChild(setClose);
+    settingsEl.appendChild(setHead);
+
+    var modeNote = document.createElement('div');
+    modeNote.className = 'ba-mode-note';
+    modeNote.textContent = 'Default player (browser controls)';
+    settingsEl.appendChild(modeNote);
+
+    var modeBtn = makeButton('Use custom player', 'Switch between the default and custom player', 'ba-mode-btn');
+    settingsEl.appendChild(modeBtn);
+
+    var playLabel = document.createElement('div');
+    playLabel.className = 'ba-settings-label';
+    playLabel.textContent = 'Playback';
+    settingsEl.appendChild(playLabel);
+    var playRow = document.createElement('div');
+    playRow.className = 'ba-settings-row';
+    var setSpeed = makeButton('1\u00d7', 'Playback speed', 'wide');
+    var setLoop = makeButton('\u21bb Loop', 'Loop', 'wide');
+    var setPip = makeButton('\u2b1a PiP', 'Picture-in-picture', 'wide');
+    var setFull = makeButton('\u26f6 Fullscreen', 'Fullscreen', 'wide');
+    playRow.appendChild(setSpeed);
+    playRow.appendChild(setLoop);
+    playRow.appendChild(setPip);
+    playRow.appendChild(setFull);
+    settingsEl.appendChild(playRow);
+
+    var mediaLabel = document.createElement('div');
+    mediaLabel.className = 'ba-settings-label';
+    mediaLabel.textContent = 'Media';
+    settingsEl.appendChild(mediaLabel);
+    var mediaRow = document.createElement('div');
+    mediaRow.className = 'ba-settings-row';
+    var setDl = makeButton('\u2b07 Download', 'Download media', 'wide');
+    var setCopy = makeButton('\u29c9 Copy link', 'Copy media link', 'wide');
+    var setLinks = makeButton('\u2630 Media links', 'Show all media links on this page', 'wide');
+    mediaRow.appendChild(setDl);
+    mediaRow.appendChild(setCopy);
+    mediaRow.appendChild(setLinks);
+    settingsEl.appendChild(mediaRow);
+
+    wrap.appendChild(panel);
+    wrap.appendChild(settingsEl);
 
     var sheet = document.createElement('div');
     sheet.className = 'ba-sheet';
@@ -363,6 +442,10 @@
     st.host = host;
     st.root = root;
     st.wrap = wrap;
+    st.trigger = trigger;
+    st.settingsEl = settingsEl;
+    st.modeNote = modeNote;
+    st.modeBtn = modeBtn;
     st.panel = panel;
     st.play = play;
     st.time = time;
@@ -376,18 +459,35 @@
     st.dl = dl;
     st.copy = copy;
     st.links = links;
-    st.miniDl = miniDl;
-    st.miniCopy = miniCopy;
-    st.miniLinks = miniLinks;
+    st.setSpeed = setSpeed;
+    st.setLoop = setLoop;
+    st.setPip = setPip;
+    st.setFull = setFull;
+    st.setDl = setDl;
+    st.setCopy = setCopy;
+    st.setLinks = setLinks;
     st.sheetEl = sheet;
 
     function swallow(e) { e.stopPropagation(); }
     ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick'].forEach(function (name) {
       panel.addEventListener(name, swallow, false);
-      mini.addEventListener(name, swallow, false);
+      settingsEl.addEventListener(name, swallow, false);
+    });
+    ['pointerdown', 'mousedown', 'touchstart', 'dblclick'].forEach(function (name) {
+      trigger.addEventListener(name, swallow, false);
     });
     sheet.addEventListener('pointerdown', swallow, false);
     sheet.addEventListener('click', swallow, false);
+
+    trigger.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSettings(st);
+    });
+    setClose.addEventListener('click', function () { closeSettings(st); });
+    modeBtn.addEventListener('click', function () {
+      setPlayerMode(st.custom ? 'native' : 'custom');
+    });
 
     function togglePlay() {
       if (st.el.paused) {
@@ -424,51 +524,147 @@
       if (value > 0) st.el.muted = false;
       updateState(st);
     });
-    speed.addEventListener('click', function () {
-      var idx = 0;
-      var best = 99;
-      for (var i = 0; i < SPEEDS.length; i++) {
-        var diff = Math.abs(SPEEDS[i] - preferredSpeed);
-        if (diff < best) { best = diff; idx = i; }
-      }
-      preferredSpeed = SPEEDS[(idx + 1) % SPEEDS.length];
-      savePrefs();
-      applySpeedEverywhere();
-      toast('Speed ' + preferredSpeed + '\u00d7');
-    });
-    loop.addEventListener('click', function () {
-      preferredLoop = !preferredLoop;
-      for (var i = 0; i < states.length; i++) {
-        try { states[i].el.loop = preferredLoop; } catch (e) {}
-        updateState(states[i]);
-      }
-      savePrefs();
-    });
-    pip.addEventListener('click', function () {
-      var el = st.el;
-      if (String(el.tagName).toLowerCase() !== 'video') return;
-      try {
-        if (document.pictureInPictureElement === el) {
-          if (document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
-        } else if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
-          var p = el.requestPictureInPicture();
-          if (p && p.catch) p.catch(function () { toast('Picture-in-picture is not available'); });
-        } else {
-          toast('Picture-in-picture is not available');
-        }
-      } catch (e) { toast('Picture-in-picture is not available'); }
-    });
-    full.addEventListener('click', function () {
-      if (st.customFs) exitCustomFs(st); else enterCustomFs(st);
-    });
+    speed.addEventListener('click', function () { cycleSpeed(); });
+    setSpeed.addEventListener('click', function () { cycleSpeed(); });
+    loop.addEventListener('click', function () { toggleLoop(); });
+    setLoop.addEventListener('click', function () { toggleLoop(); });
+    pip.addEventListener('click', function () { togglePip(st); });
+    setPip.addEventListener('click', function () { togglePip(st); });
+    full.addEventListener('click', function () { toggleFullscreen(st); });
+    setFull.addEventListener('click', function () { toggleFullscreen(st); });
     dl.addEventListener('click', function () { downloadState(st); });
+    setDl.addEventListener('click', function () { downloadState(st); });
     copy.addEventListener('click', function () { copyState(st); });
+    setCopy.addEventListener('click', function () { copyState(st); });
     links.addEventListener('click', function () { toggleLinksSheet(st); });
-    miniDl.addEventListener('click', function () { downloadState(st); });
-    miniCopy.addEventListener('click', function () { copyState(st); });
-    miniLinks.addEventListener('click', function () { toggleLinksSheet(st); });
+    setLinks.addEventListener('click', function () { toggleLinksSheet(st); });
 
     return host;
+  }
+
+  function cycleSpeed() {
+    var idx = 0;
+    var best = 99;
+    for (var i = 0; i < SPEEDS.length; i++) {
+      var diff = Math.abs(SPEEDS[i] - preferredSpeed);
+      if (diff < best) { best = diff; idx = i; }
+    }
+    preferredSpeed = SPEEDS[(idx + 1) % SPEEDS.length];
+    savePrefs();
+    applySpeedEverywhere();
+    toast('Speed ' + preferredSpeed + '\u00d7');
+  }
+
+  function toggleLoop() {
+    preferredLoop = !preferredLoop;
+    for (var i = 0; i < states.length; i++) {
+      try { states[i].el.loop = preferredLoop; } catch (e) {}
+      updateState(states[i]);
+    }
+    savePrefs();
+  }
+
+  function togglePip(st) {
+    var el = st.el;
+    if (String(el.tagName).toLowerCase() !== 'video') return;
+    try {
+      if (document.pictureInPictureElement === el) {
+        if (document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
+      } else if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
+        var p = el.requestPictureInPicture();
+        if (p && p.catch) p.catch(function () { toast('Picture-in-picture is not available'); });
+      } else {
+        toast('Picture-in-picture is not available');
+      }
+    } catch (e) { toast('Picture-in-picture is not available'); }
+  }
+
+  function toggleFullscreen(st) {
+    if (st.custom) {
+      if (st.customFs) exitCustomFs(st); else enterCustomFs(st);
+      return;
+    }
+    var el = st.el;
+    try {
+      if (document.fullscreenElement === el || document.fullscreenElement) {
+        if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
+      } else if (el.requestFullscreen) {
+        var p = el.requestFullscreen();
+        if (p && p.catch) p.catch(function () { toast('Fullscreen is not available'); });
+      } else {
+        toast('Fullscreen is not available');
+      }
+    } catch (e) { toast('Fullscreen is not available'); }
+  }
+
+  function closeSettings(st) {
+    if (!st || !st.wrap) return;
+    st.settingsOpen = false;
+    st.wrap.classList.remove('settings-open');
+  }
+
+  function toggleSettings(st) {
+    var open = !st.settingsOpen;
+    for (var i = 0; i < states.length; i++) {
+      if (states[i] !== st) {
+        states[i].settingsOpen = false;
+        if (states[i].wrap) states[i].wrap.classList.remove('settings-open');
+      }
+    }
+    st.settingsOpen = open;
+    st.wrap.classList.toggle('settings-open', open);
+    if (open) {
+      if (st.sheetOpen) {
+        st.sheetOpen = false;
+        st.wrap.classList.remove('sheet-open');
+      }
+      mountHost(st);
+      scheduleLayout();
+    }
+  }
+
+  function applyPlayerMode(st) {
+    if (!st || !st.wrap) return;
+    st.wrap.classList.toggle('custom', !!st.custom);
+    st.wrap.classList.toggle('native', !st.custom);
+    var el = st.el;
+    try {
+      if (st.custom) {
+        el.controls = false;
+        if (el.hasAttribute && el.hasAttribute('controls')) el.removeAttribute('controls');
+      } else {
+        el.controls = !!st.origControls;
+        if (st.origControls && el.setAttribute) {
+          try { el.setAttribute('controls', ''); } catch (e) {}
+        } else if (el.removeAttribute) {
+          try { el.removeAttribute('controls'); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    updateState(st);
+    scheduleLayout();
+    scheduleReport();
+  }
+
+  function applyModeEverywhere() {
+    var want = preferredMode === 'custom';
+    for (var i = 0; i < states.length; i++) {
+      if (!!states[i].custom !== want) {
+        states[i].custom = want;
+        applyPlayerMode(states[i]);
+      }
+    }
+  }
+
+  function setPlayerMode(mode) {
+    var next = mode === 'custom' ? 'custom' : 'native';
+    preferredMode = next;
+    savePrefs();
+    for (var i = 0; i < states.length; i++) {
+      states[i].custom = next === 'custom';
+      applyPlayerMode(states[i]);
+    }
+    toast(preferredMode === 'custom' ? 'Custom player on' : 'Default player on');
   }
 
   function attachState(el) {
@@ -476,18 +672,16 @@
     var st = {
       id: states.length + 1,
       el: el,
-      native: !!(el.controls || el.hasAttribute('controls')),
+      origControls: !!(el.controls || el.hasAttribute('controls')),
+      custom: preferredMode === 'custom',
       seeking: false,
       customFs: false,
       savedStyles: null,
       sheetOpen: false,
+      settingsOpen: false,
       floating: false,
     };
     el.__baMediaState = st;
-    try { el.controls = false; } catch (e) {}
-    if (el.hasAttribute && el.hasAttribute('controls')) {
-      try { el.removeAttribute('controls'); } catch (e) {}
-    }
     var host = buildUi(st);
     st.host = host;
     states.push(st);
@@ -501,12 +695,8 @@
       })(ownEvents[ev]);
     }
     try { el.playbackRate = preferredSpeed; } catch (e) {}
-    updateState(st);
-    if (st.native) {
-      st.wrap.classList.add('full');
-    } else {
-      st.wrap.classList.add('mini');
-    }
+    try { el.loop = preferredLoop; } catch (e) {}
+    applyPlayerMode(st);
     scheduleLayout();
     scheduleReport();
     return st;
@@ -629,17 +819,61 @@
     st.mute.setAttribute('aria-label', st.mute.title);
     st.vol.value = String(Math.round((el.muted ? 0 : el.volume) * 100));
     var rate = Number(el.playbackRate) || 1;
-    st.speed.textContent = (Math.round(rate * 100) / 100) + '\u00d7';
+    var rateText = (Math.round(rate * 100) / 100) + '\u00d7';
+    st.speed.textContent = rateText;
+    if (st.setSpeed) st.setSpeed.textContent = '\u23f1 ' + rateText;
     st.loop.classList.toggle('on', !!el.loop);
-    st.full.textContent = st.customFs ? '\u2715' : '\u26f6';
-    st.full.title = st.customFs ? 'Exit fullscreen' : 'Fullscreen';
+    if (st.setLoop) {
+      st.setLoop.classList.toggle('on', !!el.loop);
+      st.setLoop.textContent = '\u21bb Loop' + (el.loop ? ' on' : '');
+    }
+    var fsOn = st.custom ? st.customFs : false;
+    try { if (!st.custom && document.fullscreenElement === el) fsOn = true; } catch (e) {}
+    st.full.textContent = fsOn ? '\u2715' : '\u26f6';
+    st.full.title = fsOn ? 'Exit fullscreen' : 'Fullscreen';
     st.full.setAttribute('aria-label', st.full.title);
     var isAudio = String(el.tagName).toLowerCase() === 'audio';
     st.pip.style.display = isAudio ? 'none' : '';
     st.full.style.display = isAudio ? 'none' : '';
+    if (st.setPip) st.setPip.style.display = isAudio ? 'none' : '';
+    if (st.setFull) {
+      st.setFull.style.display = isAudio ? 'none' : '';
+      st.setFull.textContent = fsOn ? '\u2715 Exit fullscreen' : '\u26f6 Fullscreen';
+    }
+    if (st.setFull && !isAudio) {
+      st.setFull.title = fsOn ? 'Exit fullscreen' : 'Fullscreen';
+      st.setFull.setAttribute('aria-label', st.setFull.title);
+    }
     var title = cleanTitle(el.getAttribute('title') || el.getAttribute('aria-label') || pageTitle());
     st.dl.title = 'Download ' + title;
     st.dl.setAttribute('aria-label', st.dl.title);
+    if (st.setDl) {
+      st.setDl.title = 'Download ' + title;
+      st.setDl.setAttribute('aria-label', st.setDl.title);
+    }
+    if (st.modeBtn) {
+      st.modeBtn.textContent = st.custom ? 'Use default player' : 'Use custom player';
+    }
+    if (st.modeNote) {
+      st.modeNote.textContent = st.custom
+        ? 'Custom player (plugin controls)'
+        : 'Default player (browser controls)';
+    }
+    if (st.trigger) {
+      st.trigger.title = st.custom ? 'Player settings (custom player)' : 'Player settings (default player)';
+    }
+  }
+
+  function closeOverlays(st) {
+    if (!st || !st.wrap) return;
+    if (st.settingsOpen) {
+      st.settingsOpen = false;
+      st.wrap.classList.remove('settings-open');
+    }
+    if (st.sheetOpen) {
+      st.sheetOpen = false;
+      st.wrap.classList.remove('sheet-open');
+    }
   }
 
   function layoutState(st) {
@@ -652,18 +886,26 @@
     st.host.style.display = 'none';
     // A site's own fullscreen video cannot host an overlay while the video itself is the fullscreen element.
     try {
-      if (document.fullscreenElement === el && !st.customFs) return;
-      if (document.pictureInPictureElement === el) return;
+      if (document.fullscreenElement === el && !st.customFs) {
+        closeOverlays(st);
+        return;
+      }
+      if (document.pictureInPictureElement === el) {
+        closeOverlays(st);
+        return;
+      }
     } catch (e) {}
 
     var r = el.getBoundingClientRect();
     var vw = window.innerWidth || document.documentElement.clientWidth || 360;
     var vh = window.innerHeight || document.documentElement.clientHeight || 640;
     var tag = String(el.tagName).toLowerCase();
-    var visible = r.width >= 8 && r.height >= 8 &&
+    var visible = r.width >= 24 && r.height >= 24 &&
       r.bottom > -10 && r.right > -10 && r.top < vh + 10 && r.left < vw + 10;
 
     if (st.customFs) {
+      st.floating = false;
+      st.wrap.classList.remove('floating');
       st.host.style.display = 'block';
       st.host.style.left = '0px';
       st.host.style.top = '0px';
@@ -673,63 +915,35 @@
       return;
     }
 
-    if (st.native && visible) {
-      st.floating = false;
-      st.host.style.display = 'block';
-      st.host.style.left = Math.max(0, Math.min(vw, r.left)) + 'px';
-      st.host.style.top = Math.max(0, Math.min(vh, r.top)) + 'px';
-      st.host.style.width = Math.max(0, Math.min(vw, r.width)) + 'px';
-      st.host.style.height = Math.max(0, Math.min(vh, r.height)) + 'px';
-      return;
-    }
-
-    if (!st.native && visible && tag !== 'audio') {
-      // Custom-player video: keep its own controls and only add compact download/link actions.
-      st.floating = false;
-      st.wrap.classList.remove('full');
-      st.wrap.classList.add('mini');
-      st.host.style.display = 'block';
-      st.host.style.left = Math.max(0, Math.min(vw, r.left)) + 'px';
-      st.host.style.top = Math.max(0, Math.min(vh, r.top)) + 'px';
-      st.host.style.width = Math.max(0, Math.min(vw, r.width)) + 'px';
-      st.host.style.height = Math.max(0, Math.min(vh, r.height)) + 'px';
-      return;
-    }
-
-    if ((tag === 'audio' || st.native) && !visible) {
-      // A playing audio element with no visible controls gets a floating full player.
-      if (!el.paused && !el.ended) {
-        var wasFloating = st.floating;
+    if (!visible) {
+      closeOverlays(st);
+      if (st.custom && tag === 'audio' && !el.paused && !el.ended) {
+        // A playing audio element with no visible controls gets a floating custom player.
         st.floating = true;
-        st.wrap.classList.remove('mini');
-        st.wrap.classList.add('full');
+        st.wrap.classList.add('floating');
         var width = Math.min(340, Math.max(260, vw - 24));
         if (width > vw - 16) width = vw - 16;
-        var h = 108;
+        var h = 132;
         st.host.style.display = 'block';
         st.host.style.left = Math.max(8, vw - width - 12) + 'px';
         st.host.style.top = Math.max(8, vh - h - 16) + 'px';
         st.host.style.width = width + 'px';
         st.host.style.height = h + 'px';
-        if (!wasFloating) updateState(st);
+        updateState(st);
         return;
       }
-      st.host.style.display = 'none';
+      st.floating = false;
+      st.wrap.classList.remove('floating');
       return;
     }
 
-    if (visible) {
-      st.floating = false;
-      st.wrap.classList.remove('mini');
-      st.wrap.classList.add('full');
-      st.host.style.display = 'block';
-      st.host.style.left = Math.max(0, Math.min(vw, r.left)) + 'px';
-      st.host.style.top = Math.max(0, Math.min(vh, r.top)) + 'px';
-      st.host.style.width = Math.max(0, Math.min(vw, r.width)) + 'px';
-      st.host.style.height = Math.max(0, Math.min(vh, r.height)) + 'px';
-      return;
-    }
-    st.host.style.display = 'none';
+    st.floating = false;
+    st.wrap.classList.remove('floating');
+    st.host.style.display = 'block';
+    st.host.style.left = Math.max(0, Math.min(vw, r.left)) + 'px';
+    st.host.style.top = Math.max(0, Math.min(vh, r.top)) + 'px';
+    st.host.style.width = Math.max(0, Math.min(vw, r.width)) + 'px';
+    st.host.style.height = Math.max(0, Math.min(vh, r.height)) + 'px';
   }
 
   function layoutAll() {
@@ -1111,6 +1325,10 @@
       st.wrap.classList.remove('sheet-open');
       return;
     }
+    if (st.settingsOpen) {
+      st.settingsOpen = false;
+      st.wrap.classList.remove('settings-open');
+    }
     st.sheetOpen = true;
     st.wrap.classList.add('sheet-open');
     mountHost(st);
@@ -1147,8 +1365,9 @@
       if (!el.__baMediaState) {
         attachState(el);
         added = true;
-      } else {
-        // Some sites try to put the native controls back; the custom player stays in charge.
+      } else if (el.__baMediaState && el.__baMediaState.custom) {
+        // In custom mode the plugin's player stays in charge even if the site puts controls back.
+        // In the default mode the browser's own controls are left untouched.
         if (el.controls) { try { el.controls = false; } catch (e) {} }
         if (el.hasAttribute && el.hasAttribute('controls')) {
           try { el.removeAttribute('controls'); } catch (e) {}
@@ -1219,6 +1438,10 @@
         if (states[i].sheetOpen) {
           states[i].sheetOpen = false;
           states[i].wrap.classList.remove('sheet-open');
+        }
+        if (states[i].settingsOpen) {
+          states[i].settingsOpen = false;
+          states[i].wrap.classList.remove('settings-open');
         }
       }
     }, true);

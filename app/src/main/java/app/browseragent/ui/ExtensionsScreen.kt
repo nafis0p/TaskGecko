@@ -3,6 +3,7 @@ package app.browseragent.ui
 import android.text.Html
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -267,6 +268,20 @@ private fun OfficialPreviewArt(plugin: OfficialPlugin, index: Int, modifier: Mod
                                 AppIcon("video", size = 18.dp, tint = cs.onPrimary, fallback = "\u25b6")
                             }
                         }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = cs.inverseSurface,
+                            border = BorderStroke(1.dp, cs.onPrimary.copy(alpha = 0.3f)),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    "\u2699",
+                                    color = cs.inverseOnSurface,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -322,6 +337,93 @@ private fun OfficialPreviewArt(plugin: OfficialPlugin, index: Int, modifier: Mod
                             Spacer(Modifier.width(8.dp))
                             Text(name, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                             Text(action, style = MaterialTheme.typography.labelSmall, color = cs.primary)
+                        }
+                    }
+                }
+            }
+            plugin.id == OfficialPlugins.RAG_ID && index == 0 -> {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon("sparkles", size = 16.dp, tint = cs.primary, fallback = "\u2728")
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Ask AI \u00b7 PDF & video",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    for (row in listOf(
+                        listOf("Auto", "Normal text search"),
+                        listOf("Vector search RAG"),
+                    )) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            for (label in row) {
+                                val selected = label == "Vector search RAG"
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) cs.primary else cs.surface,
+                                    contentColor = if (selected) cs.onPrimary else cs.onSurface,
+                                    border = if (selected) null else BorderStroke(1.dp, cs.outlineVariant),
+                                ) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            plugin.id == OfficialPlugins.RAG_ID && index == 1 -> {
+                Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = cs.surface,
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Text("PDF page 4", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                Text("Related passage", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        Text("  \u2192  ", color = cs.primary, style = MaterialTheme.typography.labelLarge)
+                        Surface(shape = RoundedCornerShape(50), color = cs.primary) {
+                            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                AppIcon("sparkles", size = 18.dp, tint = cs.onPrimary, fallback = "\u2728")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Vector search finds passages by meaning",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            plugin.id == OfficialPlugins.RAG_ID && index == 2 -> {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                    Text(
+                        "Embeddings from your provider",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    for (name in listOf("OpenAI \u00b7 text-embedding-3-small", "Google \u00b7 gemini-embedding-001", "Ollama \u00b7 nomic-embed-text")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 3.dp)) {
+                            Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(cs.primary))
+                            Spacer(Modifier.width(8.dp))
+                            Text(name, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

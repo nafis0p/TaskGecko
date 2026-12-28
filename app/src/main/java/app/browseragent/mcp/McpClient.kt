@@ -1,9 +1,21 @@
 package app.browseragent.mcp
 
 import app.browseragent.data.McpServer
+import app.browseragent.data.effectiveHeaders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,9 +29,24 @@ data class McpTool(
     val readOnly: Boolean,
 )
 
+/** An HTTP failure from an MCP server, with the auth headers needed for OAuth discovery. */
+class McpHttpException(
+    val status: Int,
+    val wwwAuthenticate: String,
+    val bodySnippet: String,
+    message: String,
+) : IOException(message)
+
 /** Minimal MCP client for remote servers over Streamable HTTP (JSON or SSE replies). */
-class McpClient(private val server: McpServer, private val http: OkHttpClient) {
+class McpClient(
+    private val server: McpServer,
+    private val http: OkHttpClient,
+    private val oauth: McpOAuthService? = null,
+) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val hasManualAuthorization = server.effectiveHeaders().keys.any {
+        it.equals("Authorization", ignoreCase = true)
+    }
     private var sessionId: String? = null
     private var nextId = 1
 
@@ -88,26 +115,63 @@ class McpClient(private val server: McpServer, private val http: OkHttpClient) {
             put("method", method)
             put("params", params)
         }
-        val resp = send(req, id) ?: throw IOException("No response from MCP server")
+        val resp = sendWithAuth(req, id) ?: throw IOException("No response from MCP server")
         (resp["error"] as? JsonObject)?.let { throw IOException("MCP error: " + it.toString().take(300)) }
         return (resp["result"] as? JsonObject) ?: buildJsonObject {}
     }
 
+    /** The current OAuth access token, refreshing it first if it is already expired. */
+    private fun currentToken(): String? {
+        if (hasManualAuthorization) return null
+        val oauth = oauth ?: return null
+        val current = oauth.tokensFor(server.id) ?: return null
+        if (current.expiresAt > 0 && current.expiresAt <= System.currentTimeMillis() && current.refreshToken.isNotBlank()) {
+            runCatching { oauth.refreshTokens(server.id, current.accessToken) }
+        }
+        return oauth.tokensFor(server.id)?.accessToken ?: current.accessToken
+    }
+
+    /** Sends a request with OAuth (if any), refreshing once on a 401. */
+    private fun sendWithAuth(body: JsonObject, id: Int?): JsonObject? {
+        val token = currentToken()
+        return try {
+            send(body, id, token)
+        } catch (e: McpHttpException) {
+            if (e.status == 401 && token != null && oauth != null) {
+                val fresh = oauth.refreshTokens(server.id, token)
+                send(body, id, fresh.accessToken)
+            } else {
+                throw e
+            }
+        }
+    }
+
     /** POST one JSON-RPC message. id == null means notification (no reply expected). */
-    private fun send(body: JsonObject, id: Int?): JsonObject? {
+    private fun send(body: JsonObject, id: Int?, oauthToken: String? = null): JsonObject? {
         val b = Request.Builder()
             .url(server.url)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-03-26")
-        if (server.headerValue.isNotBlank()) {
-            b.header(server.headerName.ifBlank { "Authorization" }, server.headerValue)
+            .header("User-Agent", McpHttp.USER_AGENT)
+        val headers = server.effectiveHeaders()
+        for ((name, value) in headers) {
+            if (!name.equals("Host", ignoreCase = true)) b.header(name, value)
+        }
+        if (oauthToken != null && !hasManualAuthorization) {
+            b.header("Authorization", "Bearer " + oauthToken)
         }
         sessionId?.let { b.header("Mcp-Session-Id", it) }
         b.post(body.toString().toRequestBody("application/json".toMediaType()))
         http.newCall(b.build()).execute().use { resp ->
             resp.header("Mcp-Session-Id")?.let { sessionId = it }
             if (!resp.isSuccessful) {
-                throw IOException("HTTP " + resp.code + ": " + resp.body?.string().orEmpty().take(200))
+                val text = resp.body?.string().orEmpty().replace(Regex("\\s+"), " ").trim().take(200)
+                val www = resp.headers("WWW-Authenticate").joinToString(", ")
+                val message = when (resp.code) {
+                    401 -> "HTTP 401: sign-in required (OAuth or API key)." + if (text.isNotBlank()) " $text" else ""
+                    else -> "HTTP ${resp.code}: " + text.ifBlank { "request failed" }
+                }
+                throw McpHttpException(resp.code, www, text, message)
             }
             if (id == null) return null
             val text = resp.body?.string().orEmpty()

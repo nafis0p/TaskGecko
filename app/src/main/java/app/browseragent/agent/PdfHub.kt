@@ -51,6 +51,7 @@ object PdfHub {
     /** Forgets the chosen PDF (new chat, another chat, private-context switch or the user clears it). */
     fun clear() {
         current = null
+        RagEngine.clear()
     }
 
     /** True while the tab still shows the same page that was tapped. Main thread only. */

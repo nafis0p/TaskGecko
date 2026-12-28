@@ -77,7 +77,8 @@ internal fun ProvidersScreen(vm: AgentViewModel) {
     SettingsPage {
         SettingsSection(
             "Providers",
-            "Any OpenAI-compatible API. Keys are stored encrypted on this device; use models that support tool calling.",
+            "Any OpenAI-compatible API. Keys are stored encrypted on this device; use models that support tool calling. " +
+                "An embedding model is optional and only needed for Ask AI RAG Vector search.",
             "key",
             "\ud83d\udd11",
         ) {
@@ -101,6 +102,16 @@ internal fun ProvidersScreen(vm: AgentViewModel) {
                                 providers = providers.map { if (it.id == p.id) it.copy(apiKey = v) else it }
                                 saved = false
                             }
+                            Field("Embedding model (optional)", p.embeddingModel) { v ->
+                                providers = providers.map {
+                                    if (it.id == p.id) it.copy(embeddingModel = v.trim()) else it
+                                }
+                                saved = false
+                            }
+                            SettingsHint(
+                                "Used by Ask AI RAG Vector search. For example text-embedding-3-small (OpenAI), " +
+                                    "gemini-embedding-001 (Google) or nomic-embed-text (Ollama). Leave empty to skip this provider.",
+                            )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(
                                     onClick = {
@@ -125,6 +136,18 @@ internal fun ProvidersScreen(vm: AgentViewModel) {
                     AppIcon("new_tab", size = 18.dp, fallback = "+")
                     Spacer(Modifier.width(6.dp))
                     Text("Add provider")
+                }
+                OutlinedButton(
+                    enabled = !vm.embeddingTesting,
+                    onClick = { vm.testEmbeddings(providers) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppIcon("sparkles", size = 18.dp, fallback = "\u2728")
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (vm.embeddingTesting) "Testing embedding models..." else "Test embedding models")
+                }
+                if (vm.embeddingTestStatus.isNotBlank()) {
+                    SettingsNote(vm.embeddingTestStatus)
                 }
             }
         }
@@ -211,181 +234,6 @@ internal fun ProvidersScreen(vm: AgentViewModel) {
                     Text("Save")
                 }
                 SettingsNote(if (saved) "Saved." else "")
-            }
-        }
-    }
-}
-
-@Composable
-private fun PolicyChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(selected = selected, onClick = onClick, label = { Text(label) })
-}
-
-private fun policyLabel(policy: String): String = when (policy) {
-    ToolPolicy.ALWAYS -> "Always allow"
-    ToolPolicy.BLOCK -> "Block"
-    else -> "Ask"
-}
-
-/** One MCP tool as a compact accordion: tap to see its description and permission choices. */
-@Composable
-private fun McpToolAccordion(
-    name: String,
-    description: String,
-    policy: String,
-    onPolicy: (String) -> Unit,
-) {
-    var open by remember { mutableStateOf(false) }
-    val cs = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Text(
-                policyLabel(policy),
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(8.dp))
-            AppIcon(
-                if (open) "chevron-down" else "chevron-right",
-                size = 18.dp,
-                tint = cs.onSurfaceVariant,
-                fallback = if (open) "\u25be" else "\u25b8",
-            )
-        }
-        if (open) {
-            Column(
-                Modifier.padding(start = 8.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (description.isNotBlank()) {
-                    Text(description, style = MaterialTheme.typography.bodySmall)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    PolicyChip("Always allow", policy == ToolPolicy.ALWAYS) { onPolicy(ToolPolicy.ALWAYS) }
-                    PolicyChip("Ask", policy == ToolPolicy.ASK) { onPolicy(ToolPolicy.ASK) }
-                    PolicyChip("Block", policy == ToolPolicy.BLOCK) { onPolicy(ToolPolicy.BLOCK) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun McpScreen(vm: AgentViewModel) {
-    var servers by remember { mutableStateOf(vm.store.mcpServers) }
-    val cs = MaterialTheme.colorScheme
-
-    fun persist() {
-        vm.store.mcpServers = servers.filter { it.name.isNotBlank() && it.url.isNotBlank() }
-    }
-
-    fun setPolicy(serverId: String, tool: String, policy: String) {
-        servers = servers.map {
-            if (it.id == serverId) it.copy(toolPolicies = it.toolPolicies + (tool to policy)) else it
-        }
-        persist()
-    }
-
-    // Load the tool lists of the enabled servers so their permissions can be edited.
-    LaunchedEffect(Unit) {
-        if (vm.mcpTools.isEmpty() && vm.store.mcpServers.any { it.enabled }) vm.testMcp()
-    }
-
-    SettingsPage {
-        SettingsSection(
-            "MCP servers",
-            "Remote Streamable HTTP servers only. Save and test to load a server's tools; then choose Always allow, Ask or Block for each tool.",
-            "open_in_app",
-            "\u2197",
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SettingsHint(
-                    "Local stdio servers cannot run on a phone. The tool permissions apply to the AI when it asks to run them.",
-                )
-                for (s in servers) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = cs.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Field("Name", s.name) { v ->
-                                servers = servers.map { if (it.id == s.id) it.copy(name = v) else it }
-                            }
-                            Field("Server URL", s.url) { v ->
-                                servers = servers.map { if (it.id == s.id) it.copy(url = v) else it }
-                            }
-                            Field("Header name", s.headerName) { v ->
-                                servers = servers.map { if (it.id == s.id) it.copy(headerName = v) else it }
-                            }
-                            Field("Header value (e.g. Bearer your-token)", s.headerValue, secret = true, done = true) { v ->
-                                servers = servers.map { if (it.id == s.id) it.copy(headerValue = v) else it }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(
-                                    checked = s.enabled,
-                                    onCheckedChange = { c ->
-                                        servers = servers.map { if (it.id == s.id) it.copy(enabled = c) else it }
-                                    },
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Enabled")
-                                Spacer(Modifier.weight(1f))
-                                TextButton(onClick = { servers = servers.filter { it.id != s.id } }) {
-                                    AppIcon("delete_bin", size = 16.dp, fallback = "\ud83d\uddd1")
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Delete")
-                                }
-                            }
-
-                            val tools = vm.mcpTools[s.id]
-                            if (tools != null) {
-                                HorizontalDivider()
-                                Text("Tools", style = MaterialTheme.typography.titleSmall)
-                                if (tools.isEmpty()) {
-                                    Text("No tools were found.", style = MaterialTheme.typography.bodySmall)
-                                }
-                                for (t in tools) {
-                                    val policy = s.toolPolicies[t.name] ?: ToolPolicy.defaultFor(t.readOnly)
-                                    key(t.name) {
-                                        McpToolAccordion(
-                                            name = t.name,
-                                            description = t.description,
-                                            policy = policy,
-                                        ) { value -> setPolicy(s.id, t.name, value) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                OutlinedButton(
-                    onClick = {
-                        servers = servers + McpServer(UUID.randomUUID().toString(), "", "https://")
-                    },
-                ) {
-                    AppIcon("new_tab", size = 18.dp, fallback = "+")
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add server")
-                }
-                Button(
-                    onClick = {
-                        persist()
-                        vm.testMcp()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    AppIcon("save", size = 18.dp, fallback = "\ud83d\udcbe")
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save and test connection")
-                }
-                if (vm.mcpStatus.isNotBlank()) {
-                    Text(vm.mcpStatus, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                }
             }
         }
     }

@@ -81,6 +81,23 @@ class PdfDoc(
         return sb.toString()
     }
 
+    /** The selectable text split into page-tagged pieces for the in-memory vector index. */
+    fun ragChunks(): List<RagChunk> {
+        val out = ArrayList<RagChunk>()
+        val total = pages.sumOf { it.length }
+        val limit = pdfRagChunkChars(total)
+        for ((i, raw) in pages.withIndex()) {
+            if (out.size >= 160) break
+            val text = raw.trim()
+            if (text.isEmpty()) continue
+            for (piece in splitPdfForRag(text, limit)) {
+                if (out.size >= 160) break
+                out.add(RagChunk("page " + (i + 1), piece, page = i + 1))
+            }
+        }
+        return out
+    }
+
     /** The pages that mention the words best, each with a short extract around a match. */
     fun search(query: String): String {
         val terms = query.lowercase(Locale.ROOT)

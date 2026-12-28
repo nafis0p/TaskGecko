@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask AI RAG</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="top">
+    <div class="logo">&#10024;</div>
+    <div class="heading-text">
+      <div class="title">Ask AI RAG</div>
+      <div class="subtitle" id="version">Three search modes for videos and PDFs</div>
+    </div>
+  </div>
+  <div class="body">
+    <p class="lead">Open a video or PDF, then tap <strong>Ask AI</strong> or <strong>Ask about PDF</strong> and pick one of the three modes.</p>
+    <div class="mode">
+      <div class="mode-name">Auto</div>
+      <div class="mode-desc">Tries Vector search RAG when an embedding model is ready, then falls back to Normal text search.</div>
+    </div>
+    <div class="mode">
+      <div class="mode-name">Normal text search</div>
+      <div class="mode-desc">Finds matching words and phrases in PDF pages or video captions. Works offline and makes no embedding requests.</div>
+    </div>
+    <div class="mode">
+      <div class="mode-name">Vector search RAG</div>
+      <div class="mode-desc">Embeds chunks of the document or captions and retrieves the passages closest in meaning to your question.</div>
+    </div>
+    <p class="note">Vector search needs an embedding model added in <strong>Settings &gt; AI settings &gt; Providers &amp; models</strong>. The index stays in memory and is never saved by this plugin.</p>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

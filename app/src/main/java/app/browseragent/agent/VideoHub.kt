@@ -51,6 +51,7 @@ object VideoHub {
     /** Forgets the chosen video (new chat, another chat, private-context switch or the user clears it). */
     fun clear() {
         current = null
+        RagEngine.clear()
     }
 
     /**

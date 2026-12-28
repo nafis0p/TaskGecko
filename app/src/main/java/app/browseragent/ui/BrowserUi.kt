@@ -3,6 +3,8 @@ package app.browseragent.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
@@ -221,6 +223,21 @@ fun AppRoot(
                         onOpenUrl = { url ->
                             if (!browser.newTab(url)) browser.load(url)
                             page = Page.BROWSER
+                        },
+                        onOpenOAuthUrl = { url ->
+                            // OAuth pages work best in the phone's own browser (passkeys, saved
+                            // logins, and services that dislike embedded browser engines). The
+                            // loopback callback reaches Browser Agent's listener in the background.
+                            val opened = runCatching {
+                                ctx.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.isSuccess
+                            if (!opened) {
+                                if (!browser.newTab(url)) browser.load(url)
+                                page = Page.BROWSER
+                            }
                         },
                         onExit = { page = Page.BROWSER },
                         start = settingsStart,

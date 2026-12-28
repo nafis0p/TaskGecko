@@ -181,6 +181,10 @@ class Transcript(
         return out
     }
 
+    /** The caption parts as chunks for the in-memory vector search index. */
+    fun ragChunks(): List<RagChunk> =
+        chunks.map { RagChunk(fmt(it.start), it.text, seconds = it.start) }
+
     /** The moments that match the words best (a simple relevance ranking over parts of about 50 seconds). */
     fun search(query: String): String {
         val q = words(query).distinct()

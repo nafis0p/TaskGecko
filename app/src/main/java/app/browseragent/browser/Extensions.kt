@@ -608,4 +608,8 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     /** True when an add-on with this id is installed. */
     fun isInstalled(guid: String): Boolean = guid.isNotBlank() && installed.any { it.id == guid }
+
+    /** True when an add-on is installed and switched on. */
+    fun isActive(guid: String): Boolean =
+        guid.isNotBlank() && installed.any { it.id == guid && it.enabled }
 }

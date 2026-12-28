@@ -26,6 +26,9 @@ class OfficialPlugin(
 
 /** The official plugins that come with Browser Agent. All of them are optional. */
 object OfficialPlugins {
+    /** The add-on id of the Ask AI RAG plugin. */
+    const val RAG_ID: String = "rag-search@browseragent.app"
+
     val all: List<OfficialPlugin> = listOf(
         OfficialPlugin(
             id = "back-to-top@browseragent.app",
@@ -90,17 +93,18 @@ object OfficialPlugins {
         OfficialPlugin(
             id = "media-player@browseragent.app",
             name = "Video & audio",
-            description = "Replaces the default video and audio controls with a full player, finds media links on any page, and downloads videos and audio.",
-            version = "1.0",
+            description = "Keeps the browser's own controls by default and adds a small settings button beside each video. Switch to the full custom player, change speed and loop, find media links and download videos and audio.",
+            version = "1.1",
             asset = "media-player",
             icon = "video",
             iconFallback = "\ud83c\udfac",
             features = listOf(
-                "Custom play, pause, seek, volume and mute controls for video and audio",
+                "Keeps the default video and audio controls unless you switch to the custom player",
+                "Small settings button beside every video opens speed, loop, fullscreen, PiP, download and link actions",
+                "Switch between the default player and the full custom player; your choice is remembered",
                 "Playback speed from 0.25\u00d7 to 3\u00d7, loop, picture-in-picture and immersive fullscreen",
                 "Downloads the video or audio you are watching through the browser's download manager",
                 "Extracts and lists media links from the page, network requests, HLS (.m3u8) and DASH (.mpd) streams",
-                "Copy any media link, or pick from every source found on the page",
                 "Works with videos inside shadow DOM and cross-site frames",
             ),
             permissionLabels = listOf(
@@ -108,12 +112,39 @@ object OfficialPlugins {
                 "Control video and audio elements in the page",
                 "Save videos and audio to your downloads",
                 "See media requests on pages to list stream links",
-                "Remember your player speed and loop settings",
+                "Remember your player mode, speed and loop settings",
             ),
             previewCaptions = listOf(
-                "Full player controls on every video",
-                "Audio gets the same custom player",
+                "Settings button beside the default player",
+                "Optional full custom player and audio player",
                 "Media links with copy and download actions",
+            ),
+        ),
+        OfficialPlugin(
+            id = "rag-search@browseragent.app",
+            name = "Ask AI RAG",
+            description = "Adds three search modes to Ask AI on videos and PDFs: Auto, Normal text search and Vector search RAG.",
+            version = "1.0",
+            asset = "rag-search",
+            icon = "sparkles",
+            iconFallback = "\u2728",
+            features = listOf(
+                "Choose Auto, Normal text search or Vector search RAG when you tap Ask AI on a video or Ask about PDF",
+                "Auto uses vector search when an embedding model is ready and otherwise falls back to normal text search",
+                "Normal text search ranks page text and video captions by matching words, with no extra network calls",
+                "Vector search RAG embeds chunks of the PDF or video captions and finds the closest passages",
+                "Uses the embedding models you add under Settings > AI settings > Providers & models",
+                "Shows a clear message when an embedding model is missing or a provider fails, and keeps an in-memory index only",
+            ),
+            permissionLabels = listOf(
+                "No access to websites, pages or your files",
+                "Adds the Ask AI RAG mode choices to the app's video and PDF dialogs",
+                "Vector search sends document chunks and your question to the embedding provider you configure",
+            ),
+            previewCaptions = listOf(
+                "Three modes for PDF and video questions",
+                "Vector search finds passages by meaning",
+                "Uses your own embedding provider",
             ),
         ),
     )

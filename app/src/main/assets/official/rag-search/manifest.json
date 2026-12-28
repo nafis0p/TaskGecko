@@ -1,0 +1,23 @@
+{
+  "manifest_version": 2,
+  "name": "Ask AI RAG",
+  "version": "1.0",
+  "description": "Adds Auto, Normal text search and Vector search RAG modes to Ask AI on videos and PDFs.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "rag-search@browseragent.app"
+    }
+  },
+  "icons": {
+    "48": "icons/icon48.png",
+    "96": "icons/icon96.png"
+  },
+  "browser_action": {
+    "default_title": "Ask AI RAG",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon48.png",
+      "96": "icons/icon96.png"
+    }
+  }
+}
