@@ -138,9 +138,9 @@ private fun sha256Base64Url(text: String): String {
 private fun respondHtml(out: OutputStream, status: String, ok: Boolean) {
     val title = if (ok) "Signed in" else "Sign-in did not finish"
     val message = if (ok) {
-        "You're signed in. You can close this tab and return to Browser Agent."
+        "You're signed in. You can close this tab and return to TaskGecko."
     } else {
-        "Sign-in was not completed. Return to Browser Agent and try again."
+        "Sign-in was not completed. Return to TaskGecko and try again."
     }
     val html = """
         <!doctype html>
@@ -304,7 +304,7 @@ class McpOAuthService(http: OkHttpClient, private val tokenStore: McpTokenStore)
             else -> "none"
         }
         val body = buildJsonObject {
-            put("client_name", "Browser Agent")
+            put("client_name", "TaskGecko")
             putJsonArray("redirect_uris") { add(redirectUri) }
             putJsonArray("grant_types") {
                 add("authorization_code")

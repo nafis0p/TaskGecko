@@ -35,7 +35,7 @@ class ExtItem(
     val allowedInPrivate: Boolean,
     val blocklisted: Boolean,
     val icon: Image?,
-    /** True for a plugin made by Browser Agent (shown with an Official badge). */
+    /** True for a plugin made by TaskGecko (shown with an Official badge). */
     val official: Boolean,
 )
 
@@ -43,7 +43,7 @@ class ExtItem(
 class ExtPrompt(
     val title: String,
     val icon: Image?,
-    /** True for a plugin made by Browser Agent (shown with an Official badge). */
+    /** True for a plugin made by TaskGecko (shown with an Official badge). */
     val official: Boolean,
     val permissions: List<String>,
     val origins: List<String>,
@@ -528,7 +528,7 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
     }
 
     /**
-     * Adds one of the official Browser Agent plugins. It ships inside the app as a built-in
+     * Adds one of the official TaskGecko plugins. It ships inside the app as a built-in
      * extension, so this works offline and needs no Mozilla signature; nothing is installed until
      * the user taps Download. onDone gets null on success, or a short reason.
      */

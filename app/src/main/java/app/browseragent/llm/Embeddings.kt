@@ -170,7 +170,7 @@ class EmbeddingClient(private val store: Store, client: OkHttpClient) {
                 continue
             }
             try {
-                val vec = embedProvider(p, listOf("Browser Agent embedding test."))
+                val vec = embedProvider(p, listOf("TaskGecko embedding test."))
                 val dim = vec.firstOrNull()?.size ?: 0
                 if (dim <= 0) {
                     lines.add(name + "/" + model + ": returned an empty vector")

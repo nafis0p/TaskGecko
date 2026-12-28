@@ -221,7 +221,7 @@ private fun AddonAmoDetails(
     }
 }
 
-/** The badge that marks a plugin made by Browser Agent in Extensions. */
+/** The badge that marks a plugin made by TaskGecko in Extensions. */
 @Composable
 private fun OfficialBadge() {
     val cs = MaterialTheme.colorScheme
@@ -516,13 +516,13 @@ private fun OfficialPluginDetailsBody(
             OfficialBadge()
             Spacer(Modifier.width(8.dp))
             Text(
-                "Version " + plugin.version + "  \u00b7  Made by Browser Agent",
+                "Version " + plugin.version + "  \u00b7  Made by TaskGecko",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )
         }
     }
-    Text(plugin.description.ifBlank { "Optional plugin made by Browser Agent." })
+    Text(plugin.description.ifBlank { "Optional plugin made by TaskGecko." })
     if (plugin.features.isNotEmpty()) {
         Text(
             "Features",
@@ -569,7 +569,7 @@ private fun OfficialPluginDetailsBody(
         }
     }
     Text(
-        "Official plugins are bundled with the app, reviewed by Browser Agent, and work offline. " +
+        "Official plugins are bundled with the app, reviewed by TaskGecko, and work offline. " +
             "They have no third-party ratings or reviews and do not come from Mozilla Add-ons.",
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
@@ -577,7 +577,7 @@ private fun OfficialPluginDetailsBody(
     )
 }
 
-/** The full detail page for an official Browser Agent plugin. */
+/** The full detail page for an official TaskGecko plugin. */
 @Composable
 private fun OfficialPluginDetailsDialog(
     plugin: OfficialPlugin,
@@ -747,7 +747,7 @@ internal fun ExtensionPromptDialog(browser: BrowserController) {
                         OfficialBadge()
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Made by Browser Agent",
+                            "Made by TaskGecko",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -847,7 +847,7 @@ private fun InstalledRow(item: ExtItem, browser: BrowserController, onOpenTab: (
                     }
                     val meta = listOf(
                         if (item.version.isNotBlank()) "Version " + item.version else "",
-                        if (item.official) "Browser Agent" else item.creator,
+                        if (item.official) "TaskGecko" else item.creator,
                     ).filter { it.isNotBlank() }.joinToString("  \u00b7  ")
                     if (meta.isNotBlank()) {
                         Text(
@@ -1008,7 +1008,7 @@ private fun ExtensionDetailsDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val meta = listOf(
                     if (item.version.isNotBlank()) "Version " + item.version else "",
-                    if (item.official) "Browser Agent" else item.creator,
+                    if (item.official) "TaskGecko" else item.creator,
                 ).filter { it.isNotBlank() }.joinToString("  \u00b7  ")
                 if (meta.isNotBlank()) {
                     Text(
@@ -1022,7 +1022,7 @@ private fun ExtensionDetailsDialog(
                         OfficialBadge()
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Made by Browser Agent",
+                            "Made by TaskGecko",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1249,7 +1249,7 @@ internal fun ExtensionsScreen(browser: BrowserController, onGetMore: () -> Unit,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Optional add-ons made by Browser Agent. Nothing is added until you tap Download.",
+                        "Optional add-ons made by TaskGecko. Nothing is added until you tap Download.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1360,7 +1360,7 @@ internal fun ExtensionStoreScreen(browser: BrowserController, onOpenTab: () -> U
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            "Optional add-ons made by Browser Agent, bundled with the app.",
+                            "Optional add-ons made by TaskGecko, bundled with the app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

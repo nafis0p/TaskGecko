@@ -89,7 +89,7 @@ internal fun WelcomeDialog(
                     fallback = "\u2728",
                 )
                 Spacer(Modifier.width(10.dp))
-                Text("Welcome to Browser Agent")
+                Text("Welcome to TaskGecko")
             }
         },
         text = {
@@ -119,7 +119,7 @@ internal fun WelcomeDialog(
                     icon = "globe",
                     fallback = "\ud83c\udf10",
                     title = "Set as default browser",
-                    subtitle = "Let Browser Agent open the web links you tap in other apps.",
+                    subtitle = "Let TaskGecko open the web links you tap in other apps.",
                 ) { finish { askDefaultBrowser() } }
                 Text(
                     "The browser works fully without the AI. Nothing is sent to any AI provider unless " +

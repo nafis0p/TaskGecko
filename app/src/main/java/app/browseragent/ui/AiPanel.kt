@@ -600,7 +600,7 @@ internal fun AiPanel(
                 if (snapshot == null) {
                     transfer.fail("This chat has no messages to export.")
                 } else {
-                    transfer.exportJson(listOf(snapshot), snapshot.title.ifBlank { "browser-agent-chat" })
+                    transfer.exportJson(listOf(snapshot), snapshot.title.ifBlank { "taskgecko-chat" })
                 }
             },
             onMarkdown = {
@@ -609,7 +609,7 @@ internal fun AiPanel(
                 if (snapshot == null) {
                     transfer.fail("This chat has no messages to export.")
                 } else {
-                    transfer.exportMarkdown(listOf(snapshot), snapshot.title.ifBlank { "browser-agent-chat" })
+                    transfer.exportMarkdown(listOf(snapshot), snapshot.title.ifBlank { "taskgecko-chat" })
                 }
             },
         )

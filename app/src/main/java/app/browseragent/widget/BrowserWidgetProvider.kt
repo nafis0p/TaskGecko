@@ -10,7 +10,7 @@ import app.browseragent.MainActivity
 import app.browseragent.R
 
 /**
- * The Search home screen widget: one wide search and address bar that opens Browser Agent ready
+ * The Search home screen widget: one wide search and address bar that opens TaskGecko ready
  * for typing. It shows no page data and only sends the tap action to the app.
  */
 class BrowserWidgetProvider : AppWidgetProvider() {

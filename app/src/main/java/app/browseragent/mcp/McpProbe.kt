@@ -69,7 +69,7 @@ object McpProbe {
                 put("protocolVersion", "2025-03-26")
                 putJsonObject("capabilities") {}
                 putJsonObject("clientInfo") {
-                    put("name", "browser-agent")
+                    put("name", "taskgecko")
                     put("version", "0.1.0")
                 }
             }

@@ -59,7 +59,7 @@ private data class PageHeader(
 )
 
 private fun headerOf(p: SPage): PageHeader = when (p) {
-    SPage.HUB -> PageHeader("Settings", "Personalise Browser Agent", "setting", "\u2699\ufe0f")
+    SPage.HUB -> PageHeader("Settings", "Personalise TaskGecko", "setting", "\u2699\ufe0f")
     SPage.APPEARANCE -> PageHeader("Appearance", "Theme, colour, background and text", "pallet", "\ud83c\udfa8")
     SPage.HOME -> PageHeader("Home & start page", "Homepage, greeting, sections and shortcuts", "home", "\u2302")
     SPage.SEARCH -> PageHeader("Search", "Engines, suggestions and your own engines", "search", "\ud83d\udd0d")

@@ -1389,7 +1389,7 @@ internal fun PermissionsSettings(prefs: AppPrefs) {
                                 ),
                             )
                         } catch (e: Exception) {
-                            Toast.makeText(ctx, "Open Android Settings > Apps > Browser Agent", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, "Open Android Settings > Apps > TaskGecko", Toast.LENGTH_LONG).show()
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),

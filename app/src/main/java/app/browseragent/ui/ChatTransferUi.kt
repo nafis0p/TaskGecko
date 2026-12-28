@@ -247,7 +247,7 @@ private fun readLimited(ctx: Context, uri: Uri, max: Int): ByteArray {
 
 private fun safeFileName(raw: String): String {
     val cleaned = raw.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ").replace(Regex("\\s+"), " ").trim()
-    return cleaned.take(60).ifBlank { "browser-agent-chats" }
+    return cleaned.take(60).ifBlank { "taskgecko-chats" }
 }
 
 /** Lets the user choose between a lossless JSON export and a readable Markdown export. */
@@ -349,11 +349,11 @@ internal fun ChatTransferButtons(
             onDismiss = { formatDialog = false },
             onJson = {
                 formatDialog = false
-                state.exportJson(chats, "browser-agent-chats")
+                state.exportJson(chats, "taskgecko-chats")
             },
             onMarkdown = {
                 formatDialog = false
-                state.exportMarkdown(chats, "browser-agent-chats")
+                state.exportMarkdown(chats, "taskgecko-chats")
             },
         )
     }

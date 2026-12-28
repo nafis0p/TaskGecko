@@ -20,7 +20,7 @@ import java.util.UUID
 
 /** Shared rules for remote MCP endpoints. */
 object McpHttp {
-    const val USER_AGENT = "BrowserAgent/2.0"
+    const val USER_AGENT = "TaskGecko/2.0"
 
     /** HTTPS everywhere, or HTTP only on the loopback host for a local development server. */
     fun isAllowedUrl(url: String): Boolean {

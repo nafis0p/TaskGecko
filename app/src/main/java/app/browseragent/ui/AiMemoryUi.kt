@@ -142,14 +142,14 @@ internal fun AiChatHistorySheet(
                                 menuFor = null
                                 transfer.exportJson(
                                     listOf(c),
-                                    c.title.ifBlank { "browser-agent-chat" },
+                                    c.title.ifBlank { "taskgecko-chat" },
                                 )
                             }
                             MenuRow("Export Markdown", icon = "share", iconFallback = "\u2197") {
                                 menuFor = null
                                 transfer.exportMarkdown(
                                     listOf(c),
-                                    c.title.ifBlank { "browser-agent-chat" },
+                                    c.title.ifBlank { "taskgecko-chat" },
                                 )
                             }
                             MenuRow("Move to project", icon = "project", iconFallback = "\ud83d\udcc1") {

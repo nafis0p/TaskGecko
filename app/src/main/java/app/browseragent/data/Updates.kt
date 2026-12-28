@@ -15,7 +15,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-/** The newest GitHub release of Browser Agent. */
+/** The newest GitHub release of TaskGecko. */
 data class ReleaseInfo(
     val tag: String,
     val pageUrl: String,
@@ -35,7 +35,7 @@ internal object Updates {
     private const val API_URL = "https://api.github.com/repos/$REPO/releases/latest"
     private const val ATOM_URL = "https://github.com/$REPO/releases.atom"
     private const val EXPANDED_ASSETS_URL = "https://github.com/$REPO/releases/expanded_assets/"
-    private const val USER_AGENT = "BrowserAgent-Android"
+    private const val USER_AGENT = "TaskGecko-Android"
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)

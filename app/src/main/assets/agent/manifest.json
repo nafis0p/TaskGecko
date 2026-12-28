@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
-  "name": "Browser Agent Bridge",
+  "name": "TaskGecko Bridge",
   "version": "1.10",
-  "description": "Lets the Browser Agent app read pages, perform actions in them, save them for offline reading, show reader mode, fill the screen for picture-in-picture, zoom them, read the captions of videos and suggest form entries.",
+  "description": "Lets the TaskGecko app read pages, perform actions in them, save them for offline reading, show reader mode, fill the screen for picture-in-picture, zoom them, read the captions of videos and suggest form entries.",
   "browser_specific_settings": {
     "gecko": {
       "id": "agent@browseragent.app"

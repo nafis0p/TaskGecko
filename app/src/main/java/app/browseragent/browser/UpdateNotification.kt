@@ -16,7 +16,7 @@ import app.browseragent.data.Updates
 /**
  * A one-shot notification when GitHub has a newer release than the installed app. The wording is
  * picked at random so it feels like a friendly nudge rather than a system warning. Tapping it
- * opens the release in Browser Agent; a Download action opens the APK download directly.
+ * opens the release in TaskGecko; a Download action opens the APK download directly.
  */
 class UpdateNotification(context: Context) {
     private val appContext: Context = context.applicationContext
@@ -27,7 +27,7 @@ class UpdateNotification(context: Context) {
             val system = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             system.createNotificationChannel(
                 NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "Tells you when a newer Browser Agent release is available"
+                    description = "Tells you when a newer TaskGecko release is available"
                 },
             )
         }
@@ -75,7 +75,7 @@ class UpdateNotification(context: Context) {
         }
     }
 
-    /** Opens the URL in Browser Agent itself, where the download notification takes over. */
+    /** Opens the URL in TaskGecko itself, where the download notification takes over. */
     private fun openInApp(url: String, requestCode: Int): PendingIntent {
         val intent = Intent(appContext, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW

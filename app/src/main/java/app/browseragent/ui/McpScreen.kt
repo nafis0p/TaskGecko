@@ -464,7 +464,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsHint(
-                    "Remote connectors only: Browser Agent checks the connection before adding. " +
+                    "Remote connectors only: TaskGecko checks the connection before adding. " +
                         "Some work with no sign-up or key, some need an API key, and some use OAuth sign-in in a browser tab.",
                 )
                 OutlinedTextField(
@@ -1125,7 +1125,7 @@ private fun RegistryAddDialog(
                     Text(error, style = MaterialTheme.typography.bodySmall, color = cs.error)
                 }
                 SettingsHint(
-                    "Browser Agent checks the connection before adding. OAuth opens a browser tab where you approve access; " +
+                    "TaskGecko checks the connection before adding. OAuth opens a browser tab where you approve access; " +
                         "tokens are stored encrypted on this phone.",
                 )
             }

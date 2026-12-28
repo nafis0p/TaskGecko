@@ -138,7 +138,7 @@ internal fun StartPage(
                         }
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            "Browser Agent",
+                            "TaskGecko",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.ExtraBold,
                             color = cardText,

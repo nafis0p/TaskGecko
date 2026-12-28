@@ -45,7 +45,7 @@ object ChatTransfer {
         pretty.encodeToString(ChatExport.serializer(), ChatExport(chats = chats))
 
     /**
-     * Accepts a Browser Agent chat export file (one or many chats), a bare list of chats, or a
+     * Accepts a TaskGecko chat export file (one or many chats), a bare list of chats, or a
      * single chat object. Entries with unknown kinds are ignored; a file with no usable chats is
      * rejected with a message that explains the problem.
      */
@@ -55,14 +55,14 @@ object ChatTransfer {
         val root = try {
             Json.parseToJsonElement(cleaned)
         } catch (e: Exception) {
-            throw ChatTransferException("This is not a Browser Agent chat export file.")
+            throw ChatTransferException("This is not a TaskGecko chat export file.")
         }
         val chats = when (root) {
             is JsonObject -> {
                 if (root.containsKey("chats")) {
                     val app = (root["app"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                     if (app != null && app != APP_ID) {
-                        throw ChatTransferException("This is not a Browser Agent chat export file.")
+                        throw ChatTransferException("This is not a TaskGecko chat export file.")
                     }
                     val format = (root["format"] as? JsonPrimitive)?.intOrNull ?: 1
                     if (format > 1) {
@@ -78,7 +78,7 @@ object ChatTransfer {
                 }
             }
             is JsonArray -> decodeChats(cleaned)
-            else -> throw ChatTransferException("This is not a Browser Agent chat export file.")
+            else -> throw ChatTransferException("This is not a TaskGecko chat export file.")
         }.filter { it.entries.isNotEmpty() }
         if (chats.isEmpty()) throw ChatTransferException("This chat file has no chats with messages in it.")
         return chats
@@ -102,7 +102,7 @@ object ChatTransfer {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(chat.updated.takeIf { it > 0 } ?: System.currentTimeMillis()))
         appendLine("# $title")
         appendLine()
-        appendLine("_Exported from Browser Agent · ${stamp}_")
+        appendLine("_Exported from TaskGecko · ${stamp}_")
         appendLine()
         for (entry in chat.entries) {
             when (entry.kind.uppercase()) {

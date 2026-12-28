@@ -50,12 +50,12 @@ private fun geckoVersion(): String? = runCatching {
 
 private val FAQ = listOf(
     "What is an AI provider?" to
-        "Browser Agent does not include its own AI. An AI provider is the online service that answers " +
+        "TaskGecko does not include its own AI. An AI provider is the online service that answers " +
         "your questions. You choose the provider and keep your own API key. You can also turn the AI " +
-        "off and use Browser Agent as an ordinary browser.",
+        "off and use TaskGecko as an ordinary browser.",
     "What is a Base URL?" to
         "A Base URL is the API address of the AI service. It is not the same as the website you open in " +
-        "a browser: it is the address the app sends your questions to. Browser Agent works with " +
+        "a browser: it is the address the app sends your questions to. TaskGecko works with " +
         "OpenAI-compatible services. Copy the full address from the provider, including https://.\n\n" +
         "Examples:\n" +
         "Gemini: https://generativelanguage.googleapis.com/v1beta/openai\n" +
@@ -146,13 +146,13 @@ internal fun AboutSettings(openUrl: (String) -> Unit) {
 
     SettingsPage {
         SettingsSection(
-            "Browser Agent",
+            "TaskGecko",
             "A private browser with an optional AI assistant.",
             "info",
             "\u2139\ufe0f",
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
-                InfoLine("App", "Browser Agent")
+                InfoLine("App", "TaskGecko")
                 SettingsDivider()
                 InfoLine("Version", "$versionName (build $versionCode)")
                 SettingsDivider()
@@ -319,7 +319,7 @@ internal fun AboutSettings(openUrl: (String) -> Unit) {
 
         SettingsSection(
             "Project",
-            "Browser Agent on GitHub.",
+            "TaskGecko on GitHub.",
             "globe",
             "\ud83c\udf10",
         ) {

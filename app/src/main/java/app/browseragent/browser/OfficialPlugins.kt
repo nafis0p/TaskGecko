@@ -1,7 +1,7 @@
 package app.browseragent.browser
 
 /**
- * An optional plugin made by Browser Agent. It is bundled with the app, marked "Official" in
+ * An optional plugin made by TaskGecko. It is bundled with the app, marked "Official" in
  * Extensions, and only added when the user taps Download; nothing is installed by default.
  *
  * [asset] is a folder under assets/official/ holding the WebExtension files. It is added as a
@@ -24,7 +24,7 @@ class OfficialPlugin(
     val previewCaptions: List<String> = emptyList(),
 )
 
-/** The official plugins that come with Browser Agent. All of them are optional. */
+/** The official plugins that come with TaskGecko. All of them are optional. */
 object OfficialPlugins {
     /** The add-on id of the Ask AI RAG plugin. */
     const val RAG_ID: String = "rag-search@browseragent.app"
@@ -149,7 +149,7 @@ object OfficialPlugins {
         ),
     )
 
-    /** True when the add-on id is one of the official Browser Agent plugins. */
+    /** True when the add-on id is one of the official TaskGecko plugins. */
     fun isOfficial(id: String): Boolean = all.any { it.id == id }
 
     /** The official plugin with this add-on id, or null for an add-on from somewhere else. */

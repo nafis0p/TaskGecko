@@ -227,7 +227,7 @@ fun AppRoot(
                         onOpenOAuthUrl = { url ->
                             // OAuth pages work best in the phone's own browser (passkeys, saved
                             // logins, and services that dislike embedded browser engines). The
-                            // loopback callback reaches Browser Agent's listener in the background.
+                            // loopback callback reaches TaskGecko's listener in the background.
                             val opened = runCatching {
                                 ctx.startActivity(
                                     Intent(Intent.ACTION_VIEW, Uri.parse(url))

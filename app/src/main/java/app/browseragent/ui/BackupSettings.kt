@@ -208,7 +208,7 @@ internal fun BackupSettings(vm: AgentViewModel) {
                                         }
                                         pending = bytes
                                         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-                                        saveFile.launch("browser-agent-backup-" + stamp + ".bab")
+                                        saveFile.launch("taskgecko-backup-" + stamp + ".bab")
                                     } catch (e: Exception) {
                                         busy = false
                                         noteIsError = true

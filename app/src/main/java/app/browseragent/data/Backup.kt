@@ -194,9 +194,9 @@ object Backup {
         val envelope = try {
             json.decodeFromString(Envelope.serializer(), bytes.toString(Charsets.UTF_8))
         } catch (e: Exception) {
-            throw BackupException("This is not a Browser Agent backup file.")
+            throw BackupException("This is not a TaskGecko backup file.")
         }
-        if (envelope.app != "browser-agent-backup") throw BackupException("This is not a Browser Agent backup file.")
+        if (envelope.app != "browser-agent-backup") throw BackupException("This is not a TaskGecko backup file.")
         if (envelope.format > 1) throw BackupException("This backup was made by a newer version of the app. Update the app first.")
 
         val plain = try {
