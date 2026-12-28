@@ -320,7 +320,7 @@ object McpRegistry {
                     ),
                 )
             }
-            remotes.add(McpRegistryRemote(type, rawUrl, headers, variables))
+            remotes.add(McpRegistryRemote(type, rawUrl, headers, variables.values.toList()))
         }
         if (remotes.isEmpty()) return null
         val repo = srv["repository"] as? JsonObject
