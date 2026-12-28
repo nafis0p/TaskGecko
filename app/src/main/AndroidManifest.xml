@@ -37,7 +37,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="TaskGecko"
-        android:theme="@style/Theme.BrowserAgent"
+        android:theme="@style/Theme.TaskGecko"
         android:usesCleartextTraffic="true">
 
         <!-- Lets other apps open or receive downloaded files through temporary links. -->

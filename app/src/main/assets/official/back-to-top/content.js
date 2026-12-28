@@ -1,9 +1,9 @@
 (function () {
   if (window.top !== window) return;
-  if (document.getElementById('browser-agent-back-to-top')) return;
+  if (document.getElementById('taskgecko-back-to-top')) return;
 
   var button = document.createElement('button');
-  button.id = 'browser-agent-back-to-top';
+  button.id = 'taskgecko-back-to-top';
   button.type = 'button';
   button.title = 'Back to top';
   button.setAttribute('aria-label', 'Back to top');

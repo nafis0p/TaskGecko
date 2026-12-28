@@ -5,7 +5,7 @@
   "description": "Keeps the default player controls by default and adds a small settings button beside each video to switch to a full custom player, change speed and loop, find media links and download.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "media-player@browseragent.app"
+      "id": "media-player@taskgecko.app"
     }
   },
   "icons": {

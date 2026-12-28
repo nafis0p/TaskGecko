@@ -1,13 +1,13 @@
 (function () {
   if (window.top !== window) return;
-  if (document.getElementById('browser-agent-video-speed')) return;
+  if (document.getElementById('taskgecko-video-speed')) return;
 
   var speeds = [1, 1.25, 1.5, 2];
   var labels = ['1\u00d7', '1.25\u00d7', '1.5\u00d7', '2\u00d7'];
   var index = 0;
 
   var button = document.createElement('button');
-  button.id = 'browser-agent-video-speed';
+  button.id = 'taskgecko-video-speed';
   button.type = 'button';
   button.title = 'Video speed';
   button.setAttribute('aria-label', 'Change video playback speed');

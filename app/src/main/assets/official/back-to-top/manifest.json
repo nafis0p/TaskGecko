@@ -5,7 +5,7 @@
   "description": "Adds a small button when you scroll down a page so one tap takes you back to the top.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "back-to-top@browseragent.app"
+      "id": "back-to-top@taskgecko.app"
     }
   },
   "icons": {

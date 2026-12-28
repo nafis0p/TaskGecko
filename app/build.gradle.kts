@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "app.browseragent"
+    namespace = "app.taskgecko"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "app.browseragent"
+        applicationId = "app.taskgecko"
         minSdk = 26
         targetSdk = 34
         // A release build gets these from its tag (see .github/workflows/release.yml).

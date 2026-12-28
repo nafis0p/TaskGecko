@@ -274,7 +274,7 @@ window.__readerInit = function (env) {
     }
 
     host = document.createElement('div');
-    host.id = 'browser-agent-reader';
+    host.id = 'taskgecko-reader';
     host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483645;display:block;';
     var root = host.attachShadow({ mode: 'closed' });
 

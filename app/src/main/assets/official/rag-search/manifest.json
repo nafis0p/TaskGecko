@@ -5,7 +5,7 @@
   "description": "Adds Auto, Normal text search and Vector search RAG modes to Ask AI on videos and PDFs.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "rag-search@browseragent.app"
+      "id": "rag-search@taskgecko.app"
     }
   },
   "icons": {

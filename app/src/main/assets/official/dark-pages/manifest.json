@@ -5,7 +5,7 @@
   "description": "Turns light pages dark with a colour inversion that keeps photos and videos looking normal.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "dark-pages@browseragent.app"
+      "id": "dark-pages@taskgecko.app"
     }
   },
   "icons": {

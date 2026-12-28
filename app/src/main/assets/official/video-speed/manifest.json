@@ -5,7 +5,7 @@
   "description": "Adds a small button on pages with video to cycle the playback speed: 1x, 1.25x, 1.5x and 2x.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "video-speed@browseragent.app"
+      "id": "video-speed@taskgecko.app"
     }
   },
   "icons": {
