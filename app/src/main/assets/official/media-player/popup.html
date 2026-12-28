@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video &amp; audio</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="top">
+    <div class="heading">
+      <div class="logo">&#9654;</div>
+      <div class="heading-text">
+        <div class="title">Video &amp; audio</div>
+        <div class="subtitle" id="subtitle">Finding media on this page...</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="rescan" class="btn" type="button">Scan again</button>
+      <button id="copy-all" class="btn" type="button">Copy all</button>
+    </div>
+  </div>
+  <div id="status" class="status" hidden></div>
+  <div id="list" class="list"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

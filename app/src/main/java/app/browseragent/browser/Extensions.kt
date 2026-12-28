@@ -15,6 +15,8 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** An installed add-on, as the screens show it. */
 class ExtItem(
@@ -113,6 +115,77 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     /** Set by the browser: opens an add-on's own settings (options) page in a tab. */
     internal var openOptionsPage: ((WebExtension) -> Unit)? = null
+
+    /** The app's download manager, used by the WebExtension downloads API. */
+    private var downloads: Downloads? = null
+    private val extensionDownloads = ConcurrentHashMap<String, WebExtension.Download>()
+    private val nextExtensionDownloadId = AtomicInteger(1)
+
+    /** Connects the WebExtension downloads API to the app's own download manager. */
+    fun attachDownloads(manager: Downloads) {
+        if (downloads === manager) return
+        downloads = manager
+        manager.addObserver { item ->
+            val download = extensionDownloads[item.id] ?: return@addObserver
+            runCatching { download.update(extensionDownloadInfo(item)) }
+        }
+    }
+
+    private fun extensionDownloadInfo(item: DownloadItem): WebExtension.Download.Info =
+        object : WebExtension.Download.Info {
+            override fun bytesReceived(): Long = item.done
+            override fun canResume(): Boolean = item.state == "paused" || item.state == "failed"
+            override fun endTime(): Long? =
+                if (item.state == "done" || item.state == "failed" || item.state == "canceled") {
+                    System.currentTimeMillis()
+                } else {
+                    null
+                }
+            override fun error(): Int? = when (item.state) {
+                "failed" -> WebExtension.Download.INTERRUPT_REASON_NETWORK_FAILED
+                "canceled" -> WebExtension.Download.INTERRUPT_REASON_USER_CANCELED
+                else -> null
+            }
+            override fun estimatedEndTime(): Long? = null
+            override fun fileExists(): Boolean = item.state == "done"
+            override fun filename(): String = item.name
+            override fun fileSize(): Long = if (item.state == "done") item.done else 0L
+            override fun mime(): String = item.mime
+            override fun paused(): Boolean = item.state == "paused"
+            override fun referrer(): String = ""
+            override fun startTime(): Long = item.time
+            override fun state(): Int = when (item.state) {
+                "done" -> WebExtension.Download.STATE_COMPLETE
+                "paused", "failed", "canceled" -> WebExtension.Download.STATE_INTERRUPTED
+                else -> WebExtension.Download.STATE_IN_PROGRESS
+            }
+            override fun totalBytes(): Long = if (item.total > 0L) item.total else item.done
+        }
+
+    // browser.downloads.download from an extension goes through the app's download manager.
+    private val downloadDelegate = object : WebExtension.DownloadDelegate {
+        override fun onDownload(
+            extension: WebExtension,
+            request: WebExtension.DownloadRequest,
+        ): GeckoResult<WebExtension.DownloadInitData>? {
+            val uri = request.request.uri
+            if (!uri.startsWith("http://") && !uri.startsWith("https://")) {
+                return GeckoResult.fromValue(null)
+            }
+            val manager = downloads ?: return GeckoResult.fromValue(null)
+            val headers = runCatching { request.request.headers.toMap() }.getOrDefault(emptyMap())
+            val item = runCatching {
+                manager.startExtension(uri, headers, request.filename ?: "")
+            }.getOrNull() ?: return GeckoResult.fromValue(null)
+            val download = runCatching {
+                controller.createDownload(nextExtensionDownloadId.getAndIncrement())
+            }.getOrNull() ?: return GeckoResult.fromValue(null)
+            extensionDownloads[item.id] = download
+            return GeckoResult.fromValue(
+                WebExtension.DownloadInitData(download, extensionDownloadInfo(item)),
+            )
+        }
+    }
 
     /** True when the user allowed this add-on to run in private tabs. */
     fun allowsInPrivate(id: String): Boolean = privateAllowed[id] == true
@@ -392,6 +465,7 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
                 for (e in exts) {
                     e.setActionDelegate(actionDelegate)
                     e.setTabDelegate(tabDelegate)
+                    runCatching { e.setDownloadDelegate(downloadDelegate) }
                     val allowPrivate = allowsInPrivate(e.id)
                     if ((e.metaData?.allowedInPrivateBrowsing ?: false) != allowPrivate) {
                         runCatching { controller.setAllowedInPrivateBrowsing(e, allowPrivate) }

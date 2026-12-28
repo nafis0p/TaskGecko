@@ -441,6 +441,7 @@ class BrowserController(context: Context) {
             createExtensionTab(cookieStoreId, active)?.session
         }
         extensions.openOptionsPage = { ext -> openExtensionSettings(ext) }
+        extensions.attachDownloads(downloads)
         extensions.refresh()
 
         // Pages are loaded only after the extension is installed, so its content script
@@ -723,8 +724,8 @@ class BrowserController(context: Context) {
 
     /** A tab received a file that Firefox cannot show: save it as a download. */
     internal fun startDownload(uri: String, headers: Map<String, String>, body: InputStream?) {
-        val name = downloads.start(uri, headers, body)
-        Toast.makeText(appContext, "Downloading " + name, Toast.LENGTH_SHORT).show()
+        val item = downloads.start(uri, headers, body)
+        Toast.makeText(appContext, "Downloading " + item.name, Toast.LENGTH_SHORT).show()
     }
 
     // ---------------------------------------------------------------- popups (window.open)

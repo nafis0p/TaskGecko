@@ -35,6 +35,7 @@ import java.io.InputStream
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 // Files from this size on count as large for the setting Ask only for large files.
@@ -120,6 +121,22 @@ class Downloads(context: Context) {
     /** The notifications of the downloads (set by the activity). */
     var listener: DownloadListener? = null
 
+    /** Extra observers, for example the extension downloads API. */
+    private val observers = CopyOnWriteArrayList<(DownloadItem) -> Unit>()
+
+    fun addObserver(observer: (DownloadItem) -> Unit) {
+        observers.add(observer)
+    }
+
+    private fun notifyChanged(item: DownloadItem) {
+        listener?.changed(item)
+        for (observer in observers) runCatching { observer(item) }
+    }
+
+    private fun notifyRemoved(id: String) {
+        listener?.removed(id)
+    }
+
     // ---- settings (kept in the same preferences file as the other app settings)
 
     /** always, large or never: when the user is asked where to save. */
@@ -182,8 +199,8 @@ class Downloads(context: Context) {
 
     // ---------------------------------------------------------------- start
 
-    /** Starts saving the response. Returns the name of the file. */
-    fun start(uri: String, headers: Map<String, String>, body: InputStream?): String {
+    /** Starts saving the response. Returns the new download item. */
+    fun start(uri: String, headers: Map<String, String>, body: InputStream?): DownloadItem {
         val mime = header(headers, "content-type").substringBefore(';').trim()
             .ifBlank { "application/octet-stream" }
         val name = uniqueName(fileName(uri, headers, mime))
@@ -214,17 +231,102 @@ class Downloads(context: Context) {
                 part = part.absolutePath,
             ),
         )
-        listener?.changed(items[0])
+        notifyChanged(items[0])
         if (shouldAsk) asks.add(DownloadAsk(id, name, total, uri.substringAfter("://").substringBefore('/')))
         save()
 
         if (body == null) {
             update(id) { it.copy(state = "failed", error = "The site sent no data") }
-            return name
+            return items.first { it.id == id }
         }
         // The data is copied while the user decides where it goes.
         jobs[id] = scope.launch { guarded(id) { copyLoop(id, body, part, 0L) } }
-        return name
+        return items.first { it.id == id }
+    }
+
+    /**
+     * Starts a download on behalf of an extension (browser.downloads.download). The request is
+     * made with the extension's headers, then it follows the same progress, pause, resume and
+     * saving path as a normal download.
+     */
+    fun startExtension(uri: String, headers: Map<String, String>, preferredName: String): DownloadItem {
+        val raw = preferredName.trim()
+        val extOfRaw = raw.substringAfterLast('.', "").lowercase()
+        val extOfUri = uri.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        val ext = extOfRaw.ifBlank { extOfUri }
+        val mimeGuess = when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "mov" -> "video/quicktime"
+            "ogv" -> "video/ogg"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg", "oga" -> "audio/ogg"
+            "opus" -> "audio/opus"
+            "wav" -> "audio/wav"
+            "flac" -> "audio/flac"
+            "m3u8" -> "application/vnd.apple.mpegurl"
+            "mpd" -> "application/dash+xml"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+        var base = if (raw.isNotBlank()) cleanName(raw) else ""
+        if (base.isBlank()) base = fileName(uri, emptyMap(), mimeGuess)
+        if (!base.contains('.')) {
+            val addExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeGuess)
+            if (!addExt.isNullOrBlank()) base += "." + addExt
+        }
+        val name = uniqueName(base)
+        val id = UUID.randomUUID().toString()
+        val part = File(partDir, id + ".part")
+        val shouldAsk = askMode == "always"
+        val where = effectiveWhere(saveWhere, saveTree)
+        val item = DownloadItem(
+            id = id,
+            name = name,
+            url = uri,
+            path = "",
+            mime = mimeGuess,
+            total = -1L,
+            done = 0L,
+            state = "running",
+            time = System.currentTimeMillis(),
+            where = where,
+            tree = if (where == "tree") saveTree else "",
+            ask = shouldAsk,
+            part = part.absolutePath,
+        )
+        items.add(0, item)
+        notifyChanged(item)
+        if (shouldAsk) asks.add(DownloadAsk(id, name, -1L, uri.substringAfter("://").substringBefore('/')))
+        save()
+        jobs[id] = scope.launch {
+            guarded(id) {
+                val builder = Request.Builder().url(uri)
+                for ((key, value) in headers) {
+                    val k = key.trim()
+                    if (k.isEmpty() || k.startsWith(":")) continue
+                    val lower = k.lowercase()
+                    if (lower == "host" || lower == "connection" || lower == "content-length" ||
+                        lower == "accept-encoding" || lower == "transfer-encoding"
+                    ) continue
+                    runCatching { builder.header(k, value) }
+                }
+                http.newCall(builder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("The server answered HTTP " + resp.code)
+                    }
+                    val body = resp.body ?: throw IOException("The server sent no data")
+                    val len = body.contentLength()
+                    val mime = resp.header("Content-Type")?.substringBefore(';')?.trim().orEmpty()
+                        .ifBlank { mimeGuess }
+                    update(id) { it.copy(total = if (len > 0) len else it.total, mime = mime) }
+                    copyLoop(id, body.byteStream(), part, 0L)
+                }
+            }
+        }
+        return item
     }
 
     // ---------------------------------------------------------------- controls (main thread)
@@ -235,7 +337,7 @@ class Downloads(context: Context) {
         if (i < 0 || items[i].state != "running") return
         paused.add(id)
         items[i] = items[i].copy(state = "paused")
-        listener?.changed(items[i])
+        notifyChanged(items[i])
         save()
     }
 
@@ -250,7 +352,7 @@ class Downloads(context: Context) {
         if (item.state == "paused" && jobs.containsKey(id)) {
             paused.remove(id)
             items[i] = item.copy(state = "running")
-            listener?.changed(items[i])
+            notifyChanged(items[i])
             save()
             return
         }
@@ -261,18 +363,18 @@ class Downloads(context: Context) {
         if (have > 0L && item.total > 0L && have >= item.total) {
             // Everything was downloaded: only saving it to its place failed or was interrupted.
             items[i] = item.copy(state = "saving", error = "", part = part.absolutePath, done = have)
-            listener?.changed(items[i])
+            notifyChanged(items[i])
             afterTransfer(id)
             return
         }
         if (!item.url.startsWith("http")) {
             items[i] = item.copy(state = "failed", error = "This download cannot be resumed")
-            listener?.changed(items[i])
+            notifyChanged(items[i])
             return
         }
         paused.remove(id)
         items[i] = item.copy(state = "running", error = "", part = part.absolutePath, done = have)
-        listener?.changed(items[i])
+        notifyChanged(items[i])
         save()
         jobs[id] = scope.launch { guarded(id) { rangeTransfer(items.first { it.id == id }, part, have) } }
     }
@@ -288,7 +390,7 @@ class Downloads(context: Context) {
         if (item.state == "running" || item.state == "paused") {
             if (item.part.isNotBlank()) runCatching { File(item.part).delete() }
             items[i] = item.copy(state = "canceled", part = "", ask = false)
-            listener?.changed(items[i])
+            notifyChanged(items[i])
             save()
         }
     }
@@ -303,7 +405,7 @@ class Downloads(context: Context) {
         if (item.path.isNotBlank()) runCatching { File(item.path).delete() }
         if (item.uri.isNotBlank()) deleteContent(Uri.parse(item.uri))
         items.removeAll { it.id == id }
-        listener?.removed(id)
+        notifyRemoved(id)
         save()
     }
 
@@ -311,7 +413,7 @@ class Downloads(context: Context) {
     fun clearList() {
         val gone = items.filter { it.state != "running" && it.state != "paused" && it.state != "saving" }
         items.removeAll(gone)
-        for (g in gone) listener?.removed(g.id)
+        for (g in gone) notifyRemoved(g.id)
         save()
     }
 
@@ -323,7 +425,7 @@ class Downloads(context: Context) {
         val place = effectiveWhere(where, tree)
         val clean = cleanName(name).ifBlank { items[i].name }
         items[i] = items[i].copy(name = clean, where = place, tree = if (place == "tree") tree else "", ask = false)
-        listener?.changed(items[i])
+        notifyChanged(items[i])
         save()
         // If everything is downloaded already, it can be saved right now.
         if (items[i].state == "saving") startSaving(items[i])
@@ -503,7 +605,7 @@ class Downloads(context: Context) {
             val i = items.indexOfFirst { it.id == id }
             if (i >= 0) {
                 items[i] = change(items[i])
-                listener?.changed(items[i])
+                notifyChanged(items[i])
                 if (items[i].state != "running") save()
             }
         }

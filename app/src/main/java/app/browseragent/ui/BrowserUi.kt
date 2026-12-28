@@ -252,7 +252,10 @@ fun AppRoot(
                                     onGetMore = { page = Page.ADDONS },
                                     onOpenTab = { page = Page.BROWSER },
                                 )
-                                Page.ADDONS -> ExtensionStoreScreen(browser)
+                                Page.ADDONS -> ExtensionStoreScreen(
+                                    browser,
+                                    onOpenTab = { page = Page.BROWSER },
+                                )
                                 else -> {}
                             }
                         }

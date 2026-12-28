@@ -244,6 +244,298 @@ private fun OfficialBadge() {
     }
 }
 
+/** A locally drawn preview for an official plugin (there is no network artwork). */
+@Composable
+private fun OfficialPreviewArt(plugin: OfficialPlugin, index: Int, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(cs.surfaceContainerHigh)
+            .padding(12.dp),
+    ) {
+        when {
+            plugin.id.startsWith("media-player@") && index == 0 -> {
+                Column(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp))
+                            .background(cs.inverseSurface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(shape = RoundedCornerShape(50), color = cs.primary) {
+                            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                AppIcon("video", size = 18.dp, tint = cs.onPrimary, fallback = "\u25b6")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("\u25b6", color = cs.primary, style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(cs.primary.copy(alpha = 0.35f)),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("1:24 / 3:10", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    }
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("\ud83d\udd0a", style = MaterialTheme.typography.labelSmall)
+                        Text("1\u00d7", style = MaterialTheme.typography.labelSmall, color = cs.primary)
+                        Text("\u2b07", style = MaterialTheme.typography.labelSmall)
+                        Text("\u21f2", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            plugin.id.startsWith("media-player@") && index == 1 -> {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = RoundedCornerShape(50), color = cs.primary.copy(alpha = 0.16f)) {
+                            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                AppIcon("video", size = 18.dp, tint = cs.primary, fallback = "\u266b")
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Audio track", style = MaterialTheme.typography.labelMedium)
+                            Text("0:42 / 4:05", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val heights = listOf(10, 24, 16, 30, 18, 26, 12, 22, 15, 28, 13, 20)
+                        for (h in heights) {
+                            Box(
+                                Modifier.width(5.dp).height(h.dp).clip(RoundedCornerShape(3.dp))
+                                    .background(cs.primary.copy(alpha = 0.55f)),
+                            )
+                        }
+                    }
+                }
+            }
+            plugin.id.startsWith("media-player@") && index == 2 -> {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val rows = listOf("video.mp4" to "Download", "stream.m3u8" to "Copy link", "audio.m4a" to "Download")
+                    for ((name, action) in rows) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppIcon("video", size = 16.dp, tint = cs.primary, fallback = "\u25b6")
+                            Spacer(Modifier.width(8.dp))
+                            Text(name, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                            Text(action, style = MaterialTheme.typography.labelSmall, color = cs.primary)
+                        }
+                    }
+                }
+            }
+            plugin.id == "back-to-top@browseragent.app" -> {
+                Box(Modifier.fillMaxSize()) {
+                    Column(Modifier.padding(end = 46.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        repeat(4) {
+                            Box(
+                                Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))
+                                    .background(cs.onSurface.copy(alpha = 0.14f)),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = cs.primary,
+                        modifier = Modifier.align(Alignment.BottomEnd).size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AppIcon("arrow_up_left", size = 18.dp, tint = cs.onPrimary, fallback = "\u2191")
+                        }
+                    }
+                }
+            }
+            plugin.id == "dark-pages@browseragent.app" -> {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                            .background(cs.surface).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("Light", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        repeat(3) {
+                            Box(
+                                Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(cs.onSurface.copy(alpha = 0.15f)),
+                            )
+                        }
+                    }
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                            .background(cs.inverseSurface).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("Dark", style = MaterialTheme.typography.labelSmall, color = cs.inverseOnSurface)
+                        repeat(3) {
+                            Box(
+                                Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(cs.inverseOnSurface.copy(alpha = 0.24f)),
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(42.dp).clip(RoundedCornerShape(8.dp))
+                                .background(cs.inverseSurface),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Surface(shape = RoundedCornerShape(16.dp), color = cs.primary) {
+                            Text(
+                                "1.5\u00d7",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                color = cs.onPrimary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The shared detail body of a browser-owned official plugin. */
+@Composable
+private fun OfficialPluginDetailsBody(
+    plugin: OfficialPlugin,
+    showHeader: Boolean = true,
+    showPermissions: Boolean = true,
+) {
+    val cs = MaterialTheme.colorScheme
+    if (showHeader) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OfficialBadge()
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Version " + plugin.version + "  \u00b7  Made by Browser Agent",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+    }
+    Text(plugin.description.ifBlank { "Optional plugin made by Browser Agent." })
+    if (plugin.features.isNotEmpty()) {
+        Text(
+            "Features",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        for (feature in plugin.features) {
+            Text("\u2022 " + feature, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (plugin.previewCaptions.isNotEmpty()) {
+        Text(
+            "Previews",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            plugin.previewCaptions.forEachIndexed { index, caption ->
+                Column(Modifier.width(230.dp)) {
+                    OfficialPreviewArt(plugin, index, Modifier.fillMaxWidth().height(132.dp))
+                    Text(
+                        cleanAddonHtml(caption),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+    if (showPermissions && plugin.permissionLabels.isNotEmpty()) {
+        Text(
+            "Permissions",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        for (line in plugin.permissionLabels) {
+            Text("\u2022 " + line, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    Text(
+        "Official plugins are bundled with the app, reviewed by Browser Agent, and work offline. " +
+            "They have no third-party ratings or reviews and do not come from Mozilla Add-ons.",
+        style = MaterialTheme.typography.bodySmall,
+        color = cs.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+}
+
+/** The full detail page for an official Browser Agent plugin. */
+@Composable
+private fun OfficialPluginDetailsDialog(
+    plugin: OfficialPlugin,
+    installed: Boolean,
+    busy: Boolean,
+    onInstall: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.primary.copy(alpha = 0.14f),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AppIcon(plugin.icon, size = 22.dp, tint = cs.primary, fallback = plugin.iconFallback)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(plugin.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "Official plugin  \u00b7  Version " + plugin.version,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OfficialPluginDetailsBody(plugin, showHeader = false)
+            }
+        },
+        confirmButton = {
+            if (installed) {
+                OutlinedButton(onClick = {}, enabled = false) {
+                    AppIcon("check", size = 18.dp, fallback = "\u2713")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Added")
+                }
+            } else {
+                Button(enabled = !busy, onClick = onInstall) {
+                    AppIcon("download", size = 18.dp, fallback = "\u2b07")
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (busy) "Adding..." else "Download")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}
+
 /** One optional official plugin in Extensions: what it does, and a Download button. */
 @Composable
 private fun OfficialPluginRow(
@@ -319,35 +611,15 @@ private fun OfficialPluginRow(
         }
     }
     if (info) {
-        AlertDialog(
-            onDismissRequest = { info = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AppIcon(plugin.icon, size = 30.dp, tint = cs.primary, fallback = plugin.iconFallback)
-                    Spacer(Modifier.width(10.dp))
-                    Text(plugin.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+        OfficialPluginDetailsDialog(
+            plugin = plugin,
+            installed = installed,
+            busy = busy,
+            onInstall = {
+                info = false
+                onInstall()
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OfficialBadge()
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Version " + plugin.version + "  \u00b7  Made by Browser Agent",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                    Text(plugin.description.ifBlank { "Optional plugin made by Browser Agent." })
-                    Text(
-                        "Official plugins are bundled with the app and do not come from Mozilla Add-ons.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = { info = false }) { Text("Close") } },
+            onClose = { info = false },
         )
     }
 }
@@ -654,12 +926,21 @@ private fun ExtensionDetailsDialog(
                         )
                     }
                 }
-                AddonAmoDetails(
-                    addon = remote,
-                    loading = loading,
-                    failed = failed,
-                    fallbackDescription = item.description,
-                )
+                val officialPlugin = OfficialPlugins.byId(item.id)
+                if (officialPlugin != null) {
+                    OfficialPluginDetailsBody(
+                        plugin = officialPlugin,
+                        showHeader = false,
+                        showPermissions = false,
+                    )
+                } else {
+                    AddonAmoDetails(
+                        addon = remote,
+                        loading = loading,
+                        failed = failed,
+                        fallbackDescription = item.description,
+                    )
+                }
                 if (lines.isNotEmpty()) {
                     Text(
                         "Permissions",
@@ -719,6 +1000,7 @@ private fun StoreAddonDetailsDialog(
     installed: Boolean,
     busy: Boolean,
     onInstall: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val slug = remember(addon.slug) { addon.slug.takeIf { it.isNotBlank() } }
@@ -782,13 +1064,29 @@ private fun StoreAddonDetailsDialog(
                 )
                 val home = remote?.homepageUrl?.takeIf { it.isNotBlank() } ?: addon.homepageUrl
                 if (home.isNotBlank()) {
-                    Text(
-                        "Homepage: " + home,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    TextButton(onClick = { onOpenUrl(home) }) {
+                        AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open homepage")
+                    }
+                }
+                val amo = addon.slug.takeIf { it.isNotBlank() }?.let {
+                    "https://addons.mozilla.org/android/addon/" + it + "/"
+                }
+                if (!amo.isNullOrBlank()) {
+                    TextButton(onClick = { onOpenUrl(amo) }) {
+                        AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open add-on page")
+                    }
+                }
+                val reviews = remote?.reviewsUrl.orEmpty()
+                if (reviews.isNotBlank()) {
+                    TextButton(onClick = { onOpenUrl(reviews) }) {
+                        AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Read reviews on Mozilla Add-ons")
+                    }
                 }
             }
         },
@@ -895,7 +1193,7 @@ internal fun ExtensionsScreen(browser: BrowserController, onGetMore: () -> Unit,
 
 /** Add-ons from Mozilla's add-on site that work on Android. */
 @Composable
-internal fun ExtensionStoreScreen(browser: BrowserController) {
+internal fun ExtensionStoreScreen(browser: BrowserController, onOpenTab: () -> Unit) {
     val ctx = LocalContext.current
     val ext = browser.extensions
     var query by remember { mutableStateOf("") }
@@ -1070,6 +1368,11 @@ internal fun ExtensionStoreScreen(browser: BrowserController) {
                     ).show()
                 }
                 selected = null
+            },
+            onOpenUrl = { url ->
+                selected = null
+                browser.newTab(url)
+                onOpenTab()
             },
             onClose = { selected = null },
         )
