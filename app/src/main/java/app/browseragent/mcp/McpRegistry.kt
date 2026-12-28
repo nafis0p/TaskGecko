@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -165,6 +166,64 @@ object McpRegistry {
         }
         for (item in fetch(http, q, limit = 50)) if (seen.add(item.registryName)) out.add(item)
         out
+    }
+
+    /**
+     * Imports a server manifest from a URL that is not listed in the registry search, for example a
+     * server.json file or a registry API detail URL. Only Streamable HTTP remotes are accepted.
+     */
+    suspend fun importFromUrl(http: OkHttpClient, rawUrl: String): McpRegistryServer = withContext(Dispatchers.IO) {
+        val url = rawUrl.trim()
+        if (!McpHttp.isAllowedUrl(url)) {
+            throw IOException("Enter an HTTPS registry URL (a server.json or registry API URL).")
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", McpHttp.USER_AGENT)
+            .get()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val detail = body.trim().take(160)
+                throw IOException(
+                    "Registry URL replied HTTP ${resp.code}" + if (detail.isNotEmpty()) ": $detail" else ".",
+                )
+            }
+            val root = runCatching { mcpJson.parseToJsonElement(body) }.getOrNull()
+                ?: throw IOException("The registry URL did not return JSON.")
+            findImportedServer(root)
+                ?: throw IOException(
+                    "No remote Streamable HTTP connector was found at that URL. " +
+                        "Check that it is a server.json or registry entry with a remotes list.",
+                )
+        }
+    }
+
+    private fun findImportedServer(el: JsonElement?): McpRegistryServer? {
+        when (el) {
+            is JsonObject -> {
+                if (el["remotes"] is JsonArray) {
+                    parseServer(el)?.let { return it }
+                }
+                val nested = el["server"] as? JsonObject
+                if (nested != null) parseServer(nested)?.let { return it }
+                val list = el["servers"] as? JsonArray
+                if (list != null) {
+                    for (item in list) {
+                        val wrapper = item as? JsonObject ?: continue
+                        val srv = wrapper["server"] as? JsonObject ?: wrapper
+                        parseServer(srv)?.let { return it }
+                    }
+                }
+            }
+            is JsonArray -> {
+                for (item in el) findImportedServer(item)?.let { return it }
+            }
+            else -> Unit
+        }
+        return null
     }
 
     private fun fetch(http: OkHttpClient, query: String, limit: Int): List<McpRegistryServer> {
@@ -396,10 +455,12 @@ fun buildRegistryServer(
     var primaryHeaderName = "Authorization"
     var primaryHeaderValue = ""
     val extraHeaders = LinkedHashMap<String, String>()
+    val secretHeaders = LinkedHashSet<String>()
 
-    fun putHeader(name: String, value: String) {
+    fun putHeader(name: String, value: String, secret: Boolean = false) {
         val headerName = name.trim()
         if (headerName.isBlank() || value.isBlank()) return
+        if (secret) secretHeaders.add(headerName)
         if (headerName.equals("Authorization", ignoreCase = true)) {
             primaryHeaderName = headerName
             primaryHeaderValue = value
@@ -440,7 +501,7 @@ fun buildRegistryServer(
             } else {
                 raw
             }
-            putHeader(headerName, resolved)
+            putHeader(headerName, resolved, header.secret)
             continue
         }
         val keys = placeholdersIn(template)
@@ -468,7 +529,8 @@ fun buildRegistryServer(
             }
             resolved = resolved.replace("{$key}", raw)
         }
-        putHeader(headerName, resolved)
+        val headerSecret = header.secret || keys.any { header.variables[it]?.secret == true }
+        putHeader(headerName, resolved, headerSecret)
     }
 
     if (missing.isNotEmpty() && !allowMissingRequired) {
@@ -486,6 +548,7 @@ fun buildRegistryServer(
         extraHeaders = extraHeaders,
         description = meta.description,
         registryName = meta.registryName,
+        secretHeaders = secretHeaders,
     )
     return RegistryResolution(server, missing.values.toList(), "")
 }

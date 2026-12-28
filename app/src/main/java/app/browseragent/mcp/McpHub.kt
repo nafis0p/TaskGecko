@@ -12,10 +12,19 @@ data class McpEntry(
     val tool: McpTool,
 )
 
+/** Handshake details from a successful MCP connection, for diagnostics. */
+data class McpConnectionInfo(
+    val protocolVersion: String,
+    val serverName: String,
+    val serverVersion: String,
+    val toolCount: Int,
+)
+
 /** Connects to the enabled MCP servers and exposes their tools (cached between runs). */
 class McpHub(
     private val http: OkHttpClient,
     private val oauth: McpOAuthService? = null,
+    private val headerVariables: () -> Map<String, String> = { emptyMap() },
 ) {
     private val cache = HashMap<String, McpClient>()
 
@@ -30,16 +39,26 @@ class McpHub(
         servers: List<McpServer>,
         verbose: Boolean = false,
         errors: MutableMap<String, String>? = null,
+        info: MutableMap<String, McpConnectionInfo>? = null,
         log: (String) -> Unit,
     ): List<McpEntry> {
         val out = ArrayList<McpEntry>()
         for (s in servers) {
             val key = keyOf(s)
             try {
-                val c = cache.getOrPut(key) { McpClient(s, http, oauth) }
+                val c = cache.getOrPut(key) { McpClient(s, http, oauth, headerVariables) }
                 val fresh = !c.connected
                 val tools = if (fresh) c.connect() else c.tools
                 if (fresh || verbose) log("MCP " + s.name + ": " + tools.size + " tools")
+                info?.put(
+                    s.id,
+                    McpConnectionInfo(
+                        protocolVersion = c.protocolVersion,
+                        serverName = c.serverName,
+                        serverVersion = c.serverVersion,
+                        toolCount = tools.size,
+                    ),
+                )
                 for (t in tools) out.add(McpEntry(exposedName(s.name, t.name), s.id, s.name, c, t))
             } catch (e: CancellationException) {
                 throw e

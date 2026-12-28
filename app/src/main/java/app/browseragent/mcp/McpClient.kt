@@ -2,6 +2,7 @@ package app.browseragent.mcp
 
 import app.browseragent.data.McpServer
 import app.browseragent.data.effectiveHeaders
+import app.browseragent.data.resolvedHeaders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -42,6 +43,7 @@ class McpClient(
     private val server: McpServer,
     private val http: OkHttpClient,
     private val oauth: McpOAuthService? = null,
+    private val headerVariables: () -> Map<String, String> = { emptyMap() },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val hasManualAuthorization = server.effectiveHeaders().keys.any {
@@ -49,16 +51,28 @@ class McpClient(
     }
     private var sessionId: String? = null
     private var nextId = 1
+    private var negotiatedVersion = "2025-03-26"
 
     var connected = false
         private set
     var tools: List<McpTool> = emptyList()
         private set
 
+    /** Protocol version negotiated by the MCP initialize handshake. */
+    var protocolVersion: String = ""
+        private set
+
+    /** Name and version reported by the server in initialize, for diagnostics. */
+    var serverName: String = ""
+        private set
+    var serverVersion: String = ""
+        private set
+
     suspend fun connect(): List<McpTool> = withContext(Dispatchers.IO) {
         sessionId = null
         nextId = 1
-        rpc(
+        negotiatedVersion = "2025-03-26"
+        val init = rpc(
             "initialize",
             buildJsonObject {
                 put("protocolVersion", "2025-03-26")
@@ -69,6 +83,12 @@ class McpClient(
                 }
             },
         )
+        val reported = (init["protocolVersion"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        protocolVersion = reported.ifBlank { "2025-03-26" }
+        negotiatedVersion = protocolVersion
+        val info = init["serverInfo"] as? JsonObject
+        serverName = (info?.get("name") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        serverVersion = (info?.get("version") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         send(
             buildJsonObject {
                 put("jsonrpc", "2.0")
@@ -151,9 +171,9 @@ class McpClient(
         val b = Request.Builder()
             .url(server.url)
             .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", "2025-03-26")
+            .header("MCP-Protocol-Version", negotiatedVersion)
             .header("User-Agent", McpHttp.USER_AGENT)
-        val headers = server.effectiveHeaders()
+        val headers = server.resolvedHeaders(headerVariables())
         for ((name, value) in headers) {
             if (!name.equals("Host", ignoreCase = true)) b.header(name, value)
         }

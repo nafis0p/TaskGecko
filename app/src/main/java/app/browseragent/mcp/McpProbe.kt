@@ -1,7 +1,7 @@
 package app.browseragent.mcp
 
 import app.browseragent.data.McpServer
-import app.browseragent.data.effectiveHeaders
+import app.browseragent.data.resolvedHeaders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -51,6 +51,7 @@ object McpProbe {
         server: McpServer,
         http: OkHttpClient,
         oauth: McpOAuthService,
+        headerVariables: Map<String, String> = emptyMap(),
     ): McpProbeResult = withContext(Dispatchers.IO) {
         if (!McpHttp.isAllowedUrl(server.url)) {
             return@withContext McpProbeResult(
@@ -58,7 +59,7 @@ object McpProbe {
                 "Enter an HTTPS server URL (HTTP localhost is allowed for development).",
             )
         }
-        val headers = server.effectiveHeaders()
+        val headers = server.resolvedHeaders(headerVariables)
         val hasAuthorization = headers.keys.any { it.equals("Authorization", ignoreCase = true) }
         val payload = buildJsonObject {
             put("jsonrpc", "2.0")
@@ -123,24 +124,19 @@ object McpProbe {
                 val www = resp.headers("WWW-Authenticate").joinToString(", ")
                 val status = resp.code
                 if (status == 401 || status == 403) {
+                    var discoveryError = ""
                     val discovery = try {
                         oauth.discover(
                             server.url,
                             www,
-                            server.extraHeaders.filterKeys { !it.equals("Authorization", ignoreCase = true) },
+                            headers.filterKeys { !it.equals("Authorization", ignoreCase = true) },
                         )
                     } catch (e: McpOAuthException) {
-                        return@withContext McpProbeResult(
-                            McpProbeKind.ERROR,
-                            e.message ?: "Couldn't load OAuth sign-in details.",
-                            httpStatus = status,
-                        )
+                        discoveryError = e.message ?: "OAuth metadata request failed"
+                        null
                     } catch (e: IOException) {
-                        return@withContext McpProbeResult(
-                            McpProbeKind.ERROR,
-                            "Couldn't load OAuth sign-in details: " + (e.message ?: "network error"),
-                            httpStatus = status,
-                        )
+                        discoveryError = "network error: " + (e.message ?: e.javaClass.simpleName)
+                        null
                     }
                     if (discovery != null) {
                         if (hasAuthorization) {
@@ -172,16 +168,22 @@ object McpProbe {
                             httpStatus = status,
                         )
                     }
+                    val oauthNote = if (discoveryError.isNotBlank()) {
+                        " OAuth metadata was unavailable (" + discoveryError.take(120) + ")."
+                    } else {
+                        ""
+                    }
                     if (hasAuthorization) {
                         return@withContext McpProbeResult(
                             McpProbeKind.CREDENTIALS_REQUIRED,
-                            "The server rejected the Authorization header (HTTP $status). Check the key or header value.",
+                            "The server rejected the Authorization header (HTTP $status). Check the key or header value." +
+                                oauthNote,
                             httpStatus = status,
                         )
                     }
                     return@withContext McpProbeResult(
                         McpProbeKind.CREDENTIALS_REQUIRED,
-                        "This connector needs an API key or token (HTTP $status).",
+                        "This connector needs an API key or token (HTTP $status)." + oauthNote,
                         httpStatus = status,
                     )
                 }

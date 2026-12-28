@@ -20,6 +20,8 @@ import app.browseragent.data.MemoryItem
 import app.browseragent.data.MemoryStore
 import app.browseragent.data.HistoryStore
 import app.browseragent.data.McpServer
+import app.browseragent.data.McpTokenStatus
+import app.browseragent.data.resolvedHeaders
 import app.browseragent.data.ModelAlias
 import app.browseragent.data.Provider
 import app.browseragent.data.Shortcut
@@ -27,6 +29,7 @@ import app.browseragent.data.Store
 import app.browseragent.llm.EmbeddingClient
 import app.browseragent.llm.LlmRouter
 import app.browseragent.llm.Thinking
+import app.browseragent.mcp.McpConnectionInfo
 import app.browseragent.mcp.McpHub
 import app.browseragent.mcp.McpOAuthService
 import app.browseragent.mcp.McpProbe
@@ -70,7 +73,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
     private val mcpOAuth = McpOAuthService(http, store)
-    private val hub = McpHub(mcpHttp, mcpOAuth)
+    private val hub = McpHub(mcpHttp, mcpOAuth) { store.vault }
 
     private var browser: BrowserController? = null
     private var agent: Agent? = null
@@ -180,6 +183,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     var mcpSignedInIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
+    /** Token expiry and refresh state per server, shown in connector diagnostics. */
+    var mcpTokenStatus by mutableStateOf<Map<String, McpTokenStatus>>(emptyMap())
+        private set
+
+    /** Server ids with a health check currently running. */
+    var mcpHealthChecking by mutableStateOf<Set<String>>(emptySet())
+        private set
+
     /** Server id while its OAuth sign-in tab is open. */
     var mcpOauthBusy by mutableStateOf<String?>(null)
         private set
@@ -199,19 +210,31 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     }
 
     private fun refreshMcpAuthState() {
-        mcpSignedInIds = store.mcpServers
-            .filter { store.loadMcpToken(it.id)?.accessToken?.isNotBlank() == true }
-            .map { it.id }
-            .toSet()
+        val status = LinkedHashMap<String, McpTokenStatus>()
+        for (s in store.mcpServers) {
+            val token = store.loadMcpToken(s.id) ?: continue
+            if (token.accessToken.isBlank()) continue
+            status[s.id] = McpTokenStatus(
+                signedIn = true,
+                expiresAt = token.expiresAt,
+                canRefresh = token.refreshToken.isNotBlank(),
+            )
+        }
+        mcpTokenStatus = status
+        mcpSignedInIds = status.filterValues { it.signedIn }.keys
     }
 
     /** Searches the MCP Registry for remote Streamable HTTP connectors. */
     suspend fun searchMcpConnectors(query: String): List<McpRegistryServer> =
         McpRegistry.search(mcpRegistryHttp, query)
 
+    /** Imports a server manifest from a registry URL not listed in the registry search. */
+    suspend fun importMcpRegistryUrl(url: String): McpRegistryServer =
+        McpRegistry.importFromUrl(mcpRegistryHttp, url)
+
     /** Checks a not-yet-saved connector and says whether it needs no key, OAuth or an API key. */
     suspend fun probeMcpCandidate(server: McpServer): McpProbeResult =
-        McpProbe.probe(server, mcpHttp, mcpOAuth)
+        McpProbe.probe(server, mcpHttp, mcpOAuth, store.vault)
 
     /** Saves edits, forgets tokens of removed servers and drops cached connections. */
     fun setMcpServers(list: List<McpServer>) {
@@ -257,18 +280,27 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
             try {
                 // Send a real MCP request first so the server can return its WWW-Authenticate
                 // challenge (some OAuth servers only reveal their metadata URL there).
+                val variables = store.vault
                 val probe = withContext(Dispatchers.IO) {
                     McpProbe.probe(
-                        server.copy(headerName = "", headerValue = ""),
+                        server.copy(
+                            headerName = "",
+                            headerValue = "",
+                            extraHeaders = server.extraHeaders.filterKeys {
+                                !it.equals("Authorization", ignoreCase = true)
+                            },
+                        ),
                         mcpHttp,
                         mcpOAuth,
+                        variables,
                     )
                 }
                 val discovery = probe.discovery ?: withContext(Dispatchers.IO) {
                     mcpOAuth.discover(
                         server.url,
                         "",
-                        server.extraHeaders.filterKeys { !it.equals("Authorization", ignoreCase = true) },
+                        server.resolvedHeaders(variables)
+                            .filterKeys { !it.equals("Authorization", ignoreCase = true) },
                     )
                 }
                 if (discovery == null) {
@@ -858,14 +890,83 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
             mcpStatus = "Connecting..."
             val lines = ArrayList<String>()
             val errors = LinkedHashMap<String, String>()
+            val info = LinkedHashMap<String, McpConnectionInfo>()
             val servers = store.mcpServers.filter { it.enabled }
-            val entries = hub.load(servers, verbose = true, errors = errors) { lines.add(it) }
+            val entries = hub.load(servers, verbose = true, errors = errors, info = info) { lines.add(it) }
             val byServer = entries.groupBy { it.serverId }
             mcpTools = servers.associate { s -> s.id to (byServer[s.id]?.map { it.tool } ?: emptyList()) }
             mcpErrors = errors
+            val now = System.currentTimeMillis()
+            val checked = servers.map { it.id }.toSet()
+            if (checked.isNotEmpty()) {
+                store.mcpServers = store.mcpServers.map { s ->
+                    if (s.id !in checked) s else applyCheckResult(s, now, info[s.id], errors[s.id])
+                }
+            }
             refreshMcpAuthState()
+            mcpRevision++
             mcpStatus = if (lines.isEmpty()) "No enabled servers." else lines.joinToString("\n")
         }
+    }
+
+    /** Runs a fresh handshake for one connector without reloading every other connector. */
+    fun checkMcpServer(serverId: String) {
+        if (serverId in mcpHealthChecking) return
+        val server = store.mcpServers.firstOrNull { it.id == serverId } ?: return
+        mcpHealthChecking = mcpHealthChecking + serverId
+        hub.clear(serverId)
+        viewModelScope.launch {
+            val lines = ArrayList<String>()
+            val errors = LinkedHashMap<String, String>()
+            val info = LinkedHashMap<String, McpConnectionInfo>()
+            try {
+                val entries = hub.load(listOf(server), verbose = true, errors = errors, info = info) { lines.add(it) }
+                val tools = entries.map { it.tool }
+                mcpTools = mcpTools + (serverId to tools)
+                mcpErrors = if (errors.containsKey(serverId)) mcpErrors + (serverId to errors.getValue(serverId))
+                else mcpErrors - serverId
+                val now = System.currentTimeMillis()
+                store.mcpServers = store.mcpServers.map { s ->
+                    if (s.id == serverId) applyCheckResult(s, now, info[serverId], errors[serverId]) else s
+                }
+                refreshMcpAuthState()
+                mcpRevision++
+                mcpStatus = lines.joinToString("\n").ifBlank {
+                    if (errors[serverId] != null) "Health check failed for " + server.name + "."
+                    else "Health check complete for " + server.name + "."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mcpErrors = mcpErrors + (serverId to (e.message ?: e.javaClass.simpleName))
+                mcpStatus = "Health check failed for " + server.name + "."
+                mcpRevision++
+            } finally {
+                mcpHealthChecking = mcpHealthChecking - serverId
+            }
+        }
+    }
+
+    private fun applyCheckResult(
+        s: McpServer,
+        checkedAt: Long,
+        info: McpConnectionInfo?,
+        error: String?,
+    ): McpServer {
+        val serverInfo = info?.let { i ->
+            listOf(i.serverName, i.serverVersion).filter { it.isNotBlank() }.joinToString(" ")
+        }.orEmpty()
+        val note = error ?: when {
+            info != null -> info.toolCount.toString() + if (info.toolCount == 1) " tool" else " tools"
+            else -> ""
+        }
+        return s.copy(
+            lastCheckedAt = checkedAt,
+            lastCheckOk = info != null && error == null,
+            protocolVersion = info?.protocolVersion?.ifBlank { s.protocolVersion } ?: s.protocolVersion,
+            serverInfo = serverInfo.ifBlank { s.serverInfo },
+            lastCheckNote = note,
+        )
     }
 
     private companion object {

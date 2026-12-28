@@ -42,19 +42,26 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.browseragent.agent.AgentViewModel
+import app.browseragent.data.McpHeaderEntry
 import app.browseragent.data.McpServer
+import app.browseragent.data.McpTokenStatus
 import app.browseragent.data.ToolPolicy
-import app.browseragent.data.effectiveHeaders
+import app.browseragent.data.headerEntries
+import app.browseragent.data.unresolvedHeaderVariables
+import app.browseragent.data.withHeaderEntries
 import app.browseragent.mcp.McpHttp
 import app.browseragent.mcp.McpInputField
 import app.browseragent.mcp.McpProbeKind
 import app.browseragent.mcp.McpProbeResult
 import app.browseragent.mcp.McpRegistryRemote
 import app.browseragent.mcp.McpRegistryServer
+import app.browseragent.mcp.McpTool
 import app.browseragent.mcp.buildRegistryServer
 import app.browseragent.mcp.inputFields
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
 import java.util.UUID
 
 private sealed interface AddTarget {
@@ -68,6 +75,7 @@ private fun McpField(
     value: String,
     secret: Boolean = false,
     multiline: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxWidth(),
     onChange: (String) -> Unit,
 ) {
     OutlinedTextField(
@@ -77,7 +85,7 @@ private fun McpField(
         singleLine = !multiline,
         maxLines = if (multiline) 4 else 1,
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
     )
 }
@@ -89,8 +97,55 @@ private fun PolicyChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 private fun policyLabel(policy: String): String = when (policy) {
     ToolPolicy.ALWAYS -> "Always allow"
-    ToolPolicy.BLOCK -> "Block"
+    ToolPolicy.BLOCK -> "Blocked"
+    ToolPolicy.DISABLED -> "Disabled"
     else -> "Ask"
+}
+
+private fun formatCheckTime(ms: Long): String =
+    if (ms <= 0L) "" else DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+
+private fun tokenStatusLabel(status: McpTokenStatus?, manualAuth: Boolean): String {
+    if (status?.signedIn == true) {
+        if (status.expiresAt <= 0L) return "OAuth sign-in saved (expiry not reported)"
+        val now = System.currentTimeMillis()
+        return when {
+            status.expiresAt <= now && status.canRefresh ->
+                "OAuth token expired \u2014 will refresh automatically on the next request"
+            status.expiresAt <= now -> "OAuth token expired \u2014 reconnect or sign in again"
+            else -> "OAuth token valid until " + formatCheckTime(status.expiresAt)
+        }
+    }
+    if (manualAuth) return "Manual header / API key"
+    return "No OAuth token saved"
+}
+
+private fun recoveryText(
+    server: McpServer,
+    err: String?,
+    signedIn: Boolean,
+    manualAuth: Boolean,
+    token: McpTokenStatus?,
+): String {
+    val text = (err ?: server.lastCheckNote).lowercase()
+    val authIssue = listOf(
+        "401", "403", "oauth", "sign-in", "unauthorized", "revoked", "expired",
+        "invalid_grant", "forbidden", "api key", "token",
+    ).any { text.contains(it) }
+    if (!authIssue) return ""
+    return when {
+        signedIn -> "Recovery: tap Reconnect to approve access again. If that fails, tap Sign out, then Sign in " +
+            "with OAuth and approve the requested scopes. The service may have expired or revoked the old token." +
+            if (token?.canRefresh == false) " This token has no refresh token." else ""
+        manualAuth -> "Recovery: check that the API key or token is still valid and has the required scopes, update " +
+            "the header value above, then run a health check. Clear the Authorization header if the service now " +
+            "supports OAuth sign-in."
+        server.oauthAvailable || text.contains("oauth") || text.contains("401") ->
+            "Recovery: this connector asks for sign-in or a key. Tap Sign in with OAuth if offered, or add an " +
+                "API key/token in the headers above, then run a health check."
+        else -> "Recovery: check the server URL, whether the service changed its authentication requirements, and " +
+            "update your key or reconnect."
+    }
 }
 
 /** One MCP tool as a compact accordion: tap to see its description and permission choices. */
@@ -98,11 +153,13 @@ private fun policyLabel(policy: String): String = when (policy) {
 private fun McpToolAccordion(
     name: String,
     description: String,
+    readOnly: Boolean,
     policy: String,
     onPolicy: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
+    val disabled = policy == ToolPolicy.DISABLED
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -120,9 +177,15 @@ private fun McpToolAccordion(
                 )
             }
             Text(
-                policyLabel(policy),
+                if (readOnly) "Read-only" else "Write",
                 style = MaterialTheme.typography.labelSmall,
                 color = cs.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                policyLabel(policy),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (disabled) cs.error else cs.onSurfaceVariant,
             )
             Spacer(Modifier.width(8.dp))
             AppIcon(
@@ -140,13 +203,189 @@ private fun McpToolAccordion(
                 if (description.isNotBlank()) {
                     Text(description, style = MaterialTheme.typography.bodySmall)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     PolicyChip("Always allow", policy == ToolPolicy.ALWAYS) { onPolicy(ToolPolicy.ALWAYS) }
                     PolicyChip("Ask", policy == ToolPolicy.ASK) { onPolicy(ToolPolicy.ASK) }
                     PolicyChip("Block", policy == ToolPolicy.BLOCK) { onPolicy(ToolPolicy.BLOCK) }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Disable tool (hide it from the AI)",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = disabled,
+                        onCheckedChange = { checked ->
+                            onPolicy(
+                                if (checked) ToolPolicy.DISABLED
+                                else if (readOnly) ToolPolicy.ALWAYS else ToolPolicy.ASK,
+                            )
+                        },
+                    )
+                }
+                if (disabled) {
+                    Text(
+                        "Disabled tools are not shown to the model and are refused if called.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ServerToolsSection(
+    serverId: String,
+    tools: List<McpTool>,
+    policies: Map<String, String>,
+    onSetPolicy: (String, String) -> Unit,
+    onSetPolicies: (Map<String, String>) -> Unit,
+) {
+    var query by remember(serverId) { mutableStateOf("") }
+    val q = query.trim().lowercase()
+    val shown = if (q.isEmpty()) tools else tools.filter {
+        it.name.lowercase().contains(q) || it.description.lowercase().contains(q)
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        HorizontalDivider()
+        Text("Tools (" + tools.size + ")", style = MaterialTheme.typography.titleSmall)
+        if (tools.isNotEmpty()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Search tools") },
+                singleLine = true,
+                leadingIcon = { AppIcon("search", size = 18.dp, fallback = "\uD83D\uDD0D") },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val updates = tools.filter { it.readOnly }.associate { it.name to ToolPolicy.ALWAYS }
+                        if (updates.isNotEmpty()) onSetPolicies(updates)
+                    },
+                ) { Text("Allow all read-only tools") }
+                OutlinedButton(
+                    onClick = {
+                        val updates = tools.filter { !it.readOnly }.associate { it.name to ToolPolicy.ASK }
+                        if (updates.isNotEmpty()) onSetPolicies(updates)
+                    },
+                ) { Text("Ask for write tools") }
+                OutlinedButton(
+                    onClick = {
+                        if (tools.isNotEmpty()) onSetPolicies(tools.associate { it.name to ToolPolicy.BLOCK })
+                    },
+                ) { Text("Block all") }
+            }
+            if (q.isNotEmpty()) {
+                Text(
+                    "Showing " + shown.size + " of " + tools.size + " tools",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (tools.isEmpty()) {
+            Text("No tools were found.", style = MaterialTheme.typography.bodySmall)
+        } else if (shown.isEmpty()) {
+            Text(
+                "No tools match \"" + query.trim() + "\".",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        for (t in shown) {
+            key(t.name) {
+                McpToolAccordion(
+                    name = t.name,
+                    description = t.description,
+                    readOnly = t.readOnly,
+                    policy = policies[t.name] ?: ToolPolicy.defaultFor(t.readOnly),
+                ) { value -> onSetPolicy(t.name, value) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderRowsEditor(
+    rows: List<McpHeaderEntry>,
+    onChange: (List<McpHeaderEntry>) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Headers", style = MaterialTheme.typography.titleSmall)
+        if (rows.isEmpty()) {
+            Text(
+                "No headers set. Add one for an API key or token.",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+        for ((index, row) in rows.withIndex()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cs.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        McpField(
+                            label = "Header name",
+                            value = row.name,
+                            modifier = Modifier.weight(1f),
+                        ) { v ->
+                            onChange(rows.toMutableList().also { it[index] = row.copy(name = v) })
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(
+                            onClick = { onChange(rows.filterIndexed { i, _ -> i != index }) },
+                        ) {
+                            AppIcon("delete_bin", size = 16.dp, fallback = "\uD83D\uDDD1")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Remove")
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        McpField(
+                            label = "Header value (supports \${name} placeholder)",
+                            value = row.value,
+                            secret = row.secret,
+                            modifier = Modifier.weight(1f),
+                        ) { v ->
+                            onChange(rows.toMutableList().also { it[index] = row.copy(value = v) })
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        FilterChip(
+                            selected = row.secret,
+                            onClick = {
+                                onChange(rows.toMutableList().also { it[index] = row.copy(secret = !row.secret) })
+                            },
+                            label = { Text(if (row.secret) "Secret" else "Shown") },
+                        )
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = { onChange(rows + McpHeaderEntry("", "", false)) }) {
+            Text("Add header")
+        }
+        Text(
+            "Header values can use \${name} placeholders saved under Settings > AI settings > Personal data. " +
+                "Secret values are masked here and stored encrypted with the connector.",
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant,
+        )
     }
 }
 
@@ -175,6 +414,14 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
     fun setPolicy(serverId: String, tool: String, policy: String) {
         servers = servers.map {
             if (it.id == serverId) it.copy(toolPolicies = it.toolPolicies + (tool to policy)) else it
+        }
+        persist()
+    }
+
+    fun setPolicies(serverId: String, updates: Map<String, String>) {
+        if (updates.isEmpty()) return
+        servers = servers.map {
+            if (it.id == serverId) it.copy(toolPolicies = it.toolPolicies + updates) else it
         }
         persist()
     }
@@ -332,14 +579,16 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
 
         SettingsSection(
             "Your connectors",
-            "Tap a tool to choose Always allow, Ask or Block. Save and test to load tools.",
+            "Search and filter tools, set bulk policies, disable individual tools, and run health checks.",
             "open_in_app",
             "\u2197",
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsHint(
                     "Local stdio servers cannot run on a phone. Connectors are third-party services: the AI only sends them " +
-                        "the arguments of tools you allow. OAuth tokens are stored encrypted on this device and are not put in backups.",
+                        "the arguments of tools you allow. OAuth tokens are stored encrypted on this device and are not put in " +
+                        "backups. When Ask AI RAG is active, the AI can use mcp_rag_search to retrieve cited passages from " +
+                        "allowed connector tools after asking your permission.",
                 )
                 if (vm.mcpOauthBusy != null) {
                     Surface(
@@ -367,6 +616,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                 }
                 for (s in servers) {
                     key(s.id) {
+                        var headerRows by remember(s.id) { mutableStateOf(s.headerEntries()) }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = cs.surfaceContainerHigh,
@@ -421,17 +671,22 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                 McpField("Server URL", s.url) { v ->
                                     servers = servers.map { if (it.id == s.id) it.copy(url = v) else it }
                                 }
-                                McpField("Header name", s.headerName) { v ->
-                                    servers = servers.map { if (it.id == s.id) it.copy(headerName = v) else it }
+                                HeaderRowsEditor(rows = headerRows) { newRows ->
+                                    headerRows = newRows
+                                    val updated = s.withHeaderEntries(newRows)
+                                    servers = servers.map { if (it.id == s.id) updated else it }
                                 }
-                                McpField("Header value (e.g. Bearer your-token)", s.headerValue, secret = true) { v ->
-                                    servers = servers.map { if (it.id == s.id) it.copy(headerValue = v) else it }
-                                }
-                                if (s.extraHeaders.isNotEmpty()) {
+                                val missingHeaderVars = headerRows
+                                    .flatMap { unresolvedHeaderVariables(it.value, vm.store.vault) }
+                                    .distinct()
+                                if (missingHeaderVars.isNotEmpty()) {
                                     Text(
-                                        "Additional headers: " + s.extraHeaders.entries.joinToString(", ") { it.key },
+                                        "Missing personal-data placeholder value(s): " +
+                                            missingHeaderVars.joinToString(", ") { "\${" + it + "}" } +
+                                            ". Add them under Settings > AI settings > Personal data, or the header " +
+                                            "will be sent with the placeholder text unchanged.",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
+                                        color = cs.error,
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -458,15 +713,81 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                 val signedIn = s.id in vm.mcpSignedInIds
                                 val busy = vm.mcpOauthBusy == s.id
                                 val err = vm.mcpErrors[s.id]
-                                if (err != null) {
+                                val effectiveErr = err ?: if (s.lastCheckedAt > 0L && !s.lastCheckOk) {
+                                    s.lastCheckNote.ifBlank { "Last health check failed." }
+                                } else {
+                                    null
+                                }
+                                val manualAuth = s.headerEntries().any {
+                                    it.name.equals("Authorization", ignoreCase = true) && it.value.isNotBlank()
+                                }
+                                val token = vm.mcpTokenStatus[s.id]
+                                val healthBusy = s.id in vm.mcpHealthChecking
+                                val tokenExpired = token?.signedIn == true && token.expiresAt > 0L &&
+                                    token.expiresAt <= System.currentTimeMillis()
+                                if (effectiveErr != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = cs.error.copy(alpha = 0.10f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                effectiveErr,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.error,
+                                            )
+                                            val recovery = recoveryText(s, effectiveErr, signedIn, manualAuth, token)
+                                            if (recovery.isNotBlank()) {
+                                                Text(
+                                                    recovery,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        err,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.error,
+                                        "Last check: " + if (s.lastCheckedAt > 0L) {
+                                            formatCheckTime(s.lastCheckedAt) + " \u00b7 " +
+                                                (if (s.lastCheckOk) "OK" else "Failed") +
+                                                (if (s.lastCheckNote.isNotBlank()) " \u00b7 " + s.lastCheckNote.take(100) else "")
+                                        } else {
+                                            "not checked yet"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    val protocolText = listOf(
+                                        s.serverInfo.takeIf { it.isNotBlank() },
+                                        if (s.protocolVersion.isNotBlank()) "MCP protocol " + s.protocolVersion else null,
+                                    ).filterNotNull().joinToString(" \u00b7 ")
+                                    Text(
+                                        "Server: " + protocolText.ifBlank { "not reported yet" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        "Auth: " + tokenStatusLabel(token, manualAuth),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (tokenExpired) cs.error else cs.onSurfaceVariant,
                                     )
                                 }
-                                val manualAuth = s.effectiveHeaders().keys.any {
-                                    it.equals("Authorization", ignoreCase = true)
+                                OutlinedButton(
+                                    enabled = !healthBusy,
+                                    onClick = {
+                                        persist()
+                                        vm.checkMcpServer(s.id)
+                                    },
+                                ) {
+                                    AppIcon("refresh", size = 16.dp, fallback = "\u21bb")
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (healthBusy) "Checking..." else "Run health check")
                                 }
                                 if (signedIn) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -490,7 +811,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                             Text("Sign out")
                                         }
                                     }
-                                } else if (!busy && !manualAuth && shouldOfferOAuth(s, err)) {
+                                } else if (!busy && !manualAuth && shouldOfferOAuth(s, effectiveErr)) {
                                     OutlinedButton(
                                         enabled = vm.mcpOauthBusy == null,
                                         onClick = {
@@ -514,20 +835,13 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                 }
                                 val tools = vm.mcpTools[s.id]
                                 if (tools != null) {
-                                    HorizontalDivider()
-                                    Text("Tools", style = MaterialTheme.typography.titleSmall)
-                                    if (tools.isEmpty()) {
-                                        Text("No tools were found.", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    for (t in tools) {
-                                        key(t.name) {
-                                            McpToolAccordion(
-                                                name = t.name,
-                                                description = t.description,
-                                                policy = s.toolPolicies[t.name] ?: ToolPolicy.defaultFor(t.readOnly),
-                                            ) { value -> setPolicy(s.id, t.name, value) }
-                                        }
-                                    }
+                                    ServerToolsSection(
+                                        serverId = s.id,
+                                        tools = tools,
+                                        policies = s.toolPolicies,
+                                        onSetPolicy = { tool, policy -> setPolicy(s.id, tool, policy) },
+                                        onSetPolicies = { updates -> setPolicies(s.id, updates) },
+                                    )
                                 }
                             }
                         }
@@ -568,6 +882,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                 vm = vm,
                 onOpenUrl = onOpenUrl,
                 onDismiss = { addTarget = null },
+                onImported = { meta -> addTarget = AddTarget.Registry(meta) },
                 onAdded = {
                     addTarget = null
                     servers = vm.store.mcpServers
@@ -837,18 +1152,23 @@ private fun CustomAddDialog(
     vm: AgentViewModel,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
+    onImported: (McpRegistryServer) -> Unit,
     onAdded: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
-    var headerName by remember { mutableStateOf("Authorization") }
-    var headerValue by remember { mutableStateOf("") }
-    var extraText by remember { mutableStateOf("") }
+    var headerRows by remember {
+        mutableStateOf(listOf(McpHeaderEntry("Authorization", "", true)))
+    }
+    var importUrl by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf("") }
     var probe by remember { mutableStateOf<McpProbeResult?>(null) }
     var checking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    val variables = vm.store.vault
 
     fun buildCandidate(requireName: Boolean): Pair<McpServer?, String> {
         if (requireName && name.trim().isEmpty()) return Pair(null, "Enter a name for this connector.")
@@ -857,30 +1177,32 @@ private fun CustomAddDialog(
         if (!McpHttp.isAllowedUrl(cleanUrl)) {
             return Pair(null, "Use an HTTPS server URL (HTTP localhost is allowed for development).")
         }
-        val extra = LinkedHashMap<String, String>()
-        for (rawLine in extraText.lines()) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            val idx = line.indexOf(':')
-            if (idx <= 0 || idx == line.lastIndex) {
-                return Pair(null, "Extra headers must be written as Name: value, one per line.")
+        val cleanRows = ArrayList<McpHeaderEntry>()
+        for (row in headerRows) {
+            val n = row.name.trim()
+            val v = row.value.trim()
+            if (n.isEmpty() && v.isEmpty()) continue
+            if (n.isEmpty()) return Pair(null, "Enter a name for every header row that has a value.")
+            if (v.isEmpty()) continue
+            if (n.any { it.isWhitespace() || it == ':' }) {
+                return Pair(null, "Header names cannot contain spaces or colons.")
             }
-            val n = line.substring(0, idx).trim()
-            val v = line.substring(idx + 1).trim()
-            if (n.isEmpty() || v.isEmpty()) {
-                return Pair(null, "Extra headers must be written as Name: value, one per line.")
+            val missing = unresolvedHeaderVariables(v, variables)
+            if (missing.isNotEmpty()) {
+                return Pair(
+                    null,
+                    "No saved value for placeholder " + missing.joinToString(", ") { "\${" + it + "}" } +
+                        ". Add it under Settings > AI settings > Personal data first, or type the value directly.",
+                )
             }
-            extra[n] = v
+            cleanRows.add(row.copy(name = n, value = v))
         }
         val server = McpServer(
             id = UUID.randomUUID().toString(),
             name = name.trim().ifBlank { "Custom connector" },
             url = cleanUrl,
-            headerName = headerName.trim().ifBlank { "Authorization" },
-            headerValue = headerValue.trim(),
             enabled = true,
-            extraHeaders = extra,
-        )
+        ).withHeaderEntries(cleanRows)
         return Pair(server, "")
     }
 
@@ -941,8 +1263,30 @@ private fun CustomAddDialog(
         }
     }
 
+    fun importRegistry() {
+        val clean = importUrl.trim()
+        if (clean.isEmpty()) {
+            importError = "Enter a registry or server.json URL."
+            return
+        }
+        importError = ""
+        importing = true
+        scope.launch {
+            try {
+                val meta = vm.importMcpRegistryUrl(clean)
+                importing = false
+                onImported(meta)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                importing = false
+                importError = e.message ?: "Could not import from that URL."
+            }
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!checking) onDismiss() },
+        onDismissRequest = { if (!checking && !importing) onDismiss() },
         title = { Text("Custom connector") },
         text = {
             Column(
@@ -950,10 +1294,31 @@ private fun CustomAddDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "Connect any remote MCP server using Streamable HTTP. Leave the header value empty if it needs no key, " +
+                    "Connect any remote MCP server using Streamable HTTP. Leave headers empty if it needs no key, " +
                         "or if it supports OAuth sign-in.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                Text("Import from registry URL", style = MaterialTheme.typography.titleSmall)
+                McpField("server.json or registry API URL", importUrl) {
+                    importUrl = it
+                    importError = ""
+                }
+                OutlinedButton(
+                    enabled = !checking && !importing && importUrl.isNotBlank(),
+                    onClick = { importRegistry() },
+                ) {
+                    Text(if (importing) "Importing..." else "Import from registry URL")
+                }
+                if (importError.isNotBlank()) {
+                    Text(importError, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                }
+                Text(
+                    "Imports a server.json or registry entry that is not listed in search and opens its fields. " +
+                        "Only HTTPS Streamable HTTP remotes are accepted.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+                HorizontalDivider()
                 McpField("Name", name) {
                     name = it
                     probe = null
@@ -964,22 +1329,12 @@ private fun CustomAddDialog(
                     probe = null
                     error = ""
                 }
-                McpField("Header name", headerName) {
-                    headerName = it
+                HeaderRowsEditor(rows = headerRows) { newRows ->
+                    headerRows = newRows
                     probe = null
                     error = ""
                 }
-                McpField("Header value (e.g. Bearer your-token)", headerValue, secret = true) {
-                    headerValue = it
-                    probe = null
-                    error = ""
-                }
-                McpField("Extra headers (Name: value per line)", extraText, multiline = true) {
-                    extraText = it
-                    probe = null
-                    error = ""
-                }
-                OutlinedButton(enabled = !checking && url.isNotBlank(), onClick = { runProbe() }) {
+                OutlinedButton(enabled = !checking && !importing && url.isNotBlank(), onClick = { runProbe() }) {
                     Text(if (checking) "Checking..." else "Check connection")
                 }
                 if (checking) {
@@ -991,12 +1346,13 @@ private fun CustomAddDialog(
                 }
                 SettingsHint(
                     "The connection is checked before adding. Only HTTPS URLs are accepted, except HTTP on localhost for " +
-                        "development. A server marked as using OAuth opens a sign-in tab; its tokens stay encrypted on this phone.",
+                        "development. Header values can use \${name} placeholders from Settings > AI settings > Personal " +
+                        "data. A server marked as using OAuth opens a sign-in tab; its tokens stay encrypted on this phone.",
                 )
             }
         },
         confirmButton = {
-            Button(enabled = !checking, onClick = { add() }) {
+            Button(enabled = !checking && !importing, onClick = { add() }) {
                 Text(
                     when {
                         checking -> "Checking..."
@@ -1007,7 +1363,7 @@ private fun CustomAddDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !checking, onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !checking && !importing, onClick = onDismiss) { Text("Cancel") }
         },
     )
 }

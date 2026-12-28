@@ -2,6 +2,7 @@ package app.browseragent.agent
 
 import app.browseragent.llm.EmbeddingClient
 import app.browseragent.llm.LlmException
+import kotlin.math.ln
 import kotlin.math.sqrt
 
 /** The three modes offered by the official Ask AI RAG plugin. */
@@ -91,6 +92,81 @@ object RagEngine {
         val signature = signature("video", transcript.url, transcript.title, transcript.duration, chunks)
         val kindHint = "Use video_read from a shown time for the exact words."
         return search(client, chunks, signature, query, truncated, kindHint)
+    }
+
+    /** Splits text returned by an MCP connector tool into cited chunks for the shared RAG pipeline. */
+    internal fun connectorChunks(citation: String, text: String): List<RagChunk> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        val limit = pdfRagChunkChars(clean.length)
+        return splitPdfForRag(clean, limit).mapIndexed { index, piece ->
+            RagChunk(citation + " \u00b7 part " + (index + 1), piece)
+        }
+    }
+
+    /** Vector search over a connector tool's result, with citations naming the connector and tool. */
+    suspend fun searchConnector(
+        client: EmbeddingClient,
+        sourceKey: String,
+        citation: String,
+        text: String,
+        query: String,
+    ): RagSearchResult {
+        if (query.isBlank()) throw LlmException("Give some words to search for.")
+        val all = connectorChunks(citation, text)
+        if (all.isEmpty()) throw LlmException("The connector tool returned no text to index for vector search.")
+        val truncated = all.size > MAX_CHUNKS
+        val chunks = if (truncated) all.take(MAX_CHUNKS) else all
+        val signature = signature("mcp", sourceKey, citation, text.length, chunks)
+        val kindHint = "Cite the connector and tool from the bracketed source. Call the connector tool directly for full details."
+        return search(client, chunks, signature, query, truncated, kindHint)
+    }
+
+    /** Keyword search over a connector tool's result, used by Normal text search and Auto fallback. */
+    fun searchConnectorText(citation: String, text: String, query: String): String {
+        val all = connectorChunks(citation, text)
+        if (all.isEmpty()) return "The connector tool returned no text to search."
+        val chunks = if (all.size > MAX_CHUNKS) all.take(MAX_CHUNKS) else all
+        val terms = query.lowercase(java.util.Locale.ROOT)
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 2 }
+            .distinct()
+        if (terms.isEmpty()) return "Give some words to look for."
+        val n = chunks.size
+        val lowered = chunks.map { it.text.lowercase(java.util.Locale.ROOT) }
+        val df = HashMap<String, Int>()
+        for (term in terms) df[term] = lowered.count { it.contains(term) }
+        val scored = chunks.indices.map { i ->
+            val low = lowered[i]
+            var score = 0.0
+            for (term in terms) {
+                var count = 0
+                var at = low.indexOf(term)
+                while (at >= 0) {
+                    count++
+                    at = low.indexOf(term, at + term.length)
+                }
+                if (count > 0) {
+                    val d = df[term] ?: 0
+                    val idf = ln(1.0 + (n - d + 0.5) / (d + 0.5))
+                    score += idf * (1.0 + ln(count.toDouble()))
+                }
+            }
+            i to score
+        }.filter { it.second > 0.0 }.sortedByDescending { it.second }.take(TOP_K)
+        if (scored.isEmpty()) {
+            return "Nothing in this connector tool result matches those words. " +
+                "Try other words or call the connector tool with different arguments."
+        }
+        val sb = StringBuilder("Best matches (most relevant first):\n")
+        for ((i, _) in scored) {
+            val chunk = chunks[i]
+            val clean = chunk.text.replace(Regex("\\s+"), " ").trim()
+            val shown = if (clean.length > 620) clean.take(620).trimEnd() + "\u2026" else clean
+            sb.append('[').append(chunk.location).append("] ").append(shown).append('\n')
+        }
+        sb.append("(Keyword matches from the connector tool result; cite the connector and tool.)")
+        return sb.toString()
     }
 
     private fun signature(kind: String, url: String, title: String, size: Int, chunks: List<RagChunk>): String {
