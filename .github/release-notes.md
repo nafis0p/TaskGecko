@@ -2,7 +2,7 @@
 
 **Install:** download `taskgecko-v2.7.0.apk` below and open it (Android 8.0 or newer). The `SHA256SUMS.txt` file lets you check the download.
 
-**Important:** TaskGecko 2.7.0 uses the new `app.taskgecko` package and app name. It installs alongside an older Browser Agent build rather than replacing it, and settings, chats, bookmarks and passwords are not transferred automatically. Export any chats you want to keep before switching, then uninstall the old app.
+**Important:** TaskGecko 2.7.0 uses the new `app.taskgecko` package and app name. It installs alongside older builds rather than replacing them, and settings, chats, bookmarks and passwords are not transferred automatically. Export any chats you want to keep before switching, then uninstall the old app.
 
 **What's new**
 - TaskGecko rename: the app name, launcher label, widgets, settings and About pages, extension and bridge identities, export/backup formats, and Android package/application ID now use TaskGecko throughout.
@@ -16,6 +16,6 @@
 - Vector search sends the document or chunk text and your question to your embedding provider. Embedding models must be configured under Settings > AI settings > Providers & models; missing or failing models are reported clearly, and Auto falls back to normal text search.
 - `mcp_rag_search` asks for permission each time and retrieves one allowed connector tool result per request.
 - Video media-link extraction may not find every protected or dynamically generated stream.
-- Because the Android application ID changed to `app.taskgecko`, data from older Browser Agent installs is not migrated automatically.
+- Because the Android application ID changed to `app.taskgecko`, data from older installs is not migrated automatically.
 
 See the README and PRIVACY pages in the repository for details.

@@ -95,6 +95,6 @@ class UpdateNotification(context: Context) {
         private const val CHANNEL = "app_updates"
         private const val REQ_PAGE = 7101
         private const val REQ_APK = 7102
-        private const val RELEASES_URL = "https://github.com/nafis0p/browser-agent/releases/latest"
+        private const val RELEASES_URL = "https://github.com/nafis0p/TaskGecko/releases/latest"
     }
 }

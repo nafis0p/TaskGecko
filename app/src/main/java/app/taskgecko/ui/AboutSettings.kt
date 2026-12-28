@@ -33,7 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val REPO = "nafis0p/browser-agent"
+private const val REPO = "nafis0p/TaskGecko"
 private const val RELEASES_PAGE_URL = "https://github.com/$REPO/releases"
 
 private sealed class UpdateState {

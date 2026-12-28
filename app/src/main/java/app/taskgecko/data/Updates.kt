@@ -30,7 +30,7 @@ internal sealed interface UpdateLookup {
 
 /** Shared GitHub release lookup for the About page and the startup update notification. */
 internal object Updates {
-    private const val REPO = "nafis0p/browser-agent"
+    private const val REPO = "nafis0p/TaskGecko"
     private const val RELEASES_URL = "https://github.com/$REPO/releases/latest"
     private const val API_URL = "https://api.github.com/repos/$REPO/releases/latest"
     private const val ATOM_URL = "https://github.com/$REPO/releases.atom"
