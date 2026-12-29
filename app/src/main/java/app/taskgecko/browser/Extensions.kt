@@ -77,13 +77,31 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
     /** Whether each add-on may run in private tabs. Kept here so the switch updates at once. */
     private val privateAllowed = mutableStateMapOf<String, Boolean>()
 
+    /**
+     * Official plugins that the user switched off. Gecko's built-in install path can reset
+     * userDisabled on an APK upgrade, so the app also remembers the choice and disables them
+     * with the embedder (app) source, which Gecko keeps across reinstalls.
+     */
+    private val disabledOfficial = mutableStateMapOf<String, Boolean>()
+
+    /** Ordering for asynchronous controller.list() replies so a stale list cannot undo a change. */
+    private val refreshSeq = AtomicInteger(0)
+
     init {
         for ((k, v) in sp.all) {
-            if (v !is Boolean || !k.startsWith("private|")) continue
-            val id = k.removePrefix("private|")
-            // Official plugins are built-ins with "incognito": "not_allowed", so Gecko always
-            // denies private access for them. Forget older choices to keep the switch truthful.
-            if (!OfficialPlugins.isOfficial(id)) privateAllowed[id] = v
+            if (v !is Boolean) continue
+            when {
+                k.startsWith("private|") -> {
+                    val id = k.removePrefix("private|")
+                    // Official plugins are built-ins with "incognito": "not_allowed", so Gecko
+                    // always denies private access for them. Forget older choices.
+                    if (!OfficialPlugins.isOfficial(id)) privateAllowed[id] = v
+                }
+                k.startsWith("off|") -> {
+                    val id = k.removePrefix("off|")
+                    if (v && OfficialPlugins.isOfficial(id)) disabledOfficial[id] = true
+                }
+            }
         }
     }
 
@@ -407,6 +425,7 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     /** Presses the toolbar button of an add-on on a tab. False when it has no button there. */
     fun openAction(tabId: Int, id: String): Boolean {
+        if (installed.firstOrNull { it.id == id }?.enabled == false) return false
         val a = actionFor(tabId, id) ?: return false
         if (a.enabled == false) return false
         return runCatching {
@@ -446,7 +465,7 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
             name = nameOf(e),
             description = m?.description.orEmpty(),
             version = m?.version.orEmpty(),
-            enabled = m?.enabled ?: true,
+            enabled = (m?.enabled ?: true) && disabledOfficial[e.id] != true,
             optionsUrl = m?.optionsPageUrl,
             homepageUrl = m?.homepageUrl,
             amoUrl = m?.amoListingUrl,
@@ -463,17 +482,29 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     /** Reads the list of installed add-ons again and updates their buttons in the open tabs. */
     fun refresh() {
+        val seq = refreshSeq.incrementAndGet()
         controller.list().accept(
             { list ->
+                if (seq != refreshSeq.get()) return@accept
                 // Official plugins are bundled built-in extensions, shown once the user adds them.
                 val exts = (list ?: emptyList()).filter {
                     !it.isBuiltIn || OfficialPlugins.isOfficial(it.id)
                 }
-                // Do not reconcile private-browsing permission here: GeckoView re-grants
-                // internal:privateBrowsingAllowed to privileged built-ins on every startup, so
-                // revoking it from refresh() would reload the add-on, emit another add-on event,
-                // and loop forever. Private access is only changed by setAllowedInPrivate().
+                // Gecko can re-enable a built-in when reinstalling a new APK version. Reapply the
+                // user's "off" choice with the embedder source without touching private permission:
+                // GeckoView re-grants internal:privateBrowsingAllowed to privileged built-ins on
+                // reload, so revoking it here would loop forever.
                 for (e in exts) {
+                    if (OfficialPlugins.isOfficial(e.id) && disabledOfficial[e.id] == true &&
+                        e.metaData?.enabled != false
+                    ) {
+                        runCatching {
+                            controller.disable(e, WebExtensionController.EnableSource.APP)
+                        }
+                    }
+                }
+                for (e in exts) {
+                    if (e.metaData?.enabled == false || disabledOfficial[e.id] == true) continue
                     e.setActionDelegate(actionDelegate)
                     e.setTabDelegate(tabDelegate)
                     runCatching { e.setDownloadDelegate(downloadDelegate) }
@@ -481,7 +512,7 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
                 val items = exts.map { toItem(it) }
                 installed.clear()
                 installed.addAll(items)
-                val ids = items.map { it.id }.toSet()
+                val ids = items.filter { it.enabled }.map { it.id }.toSet()
                 for (id in actions.keys.filter { it !in ids }) actions.remove(id)
                 for (k in tabActions.keys.filter { it.substringAfter(':') !in ids }) tabActions.remove(k)
                 openTabs?.invoke()?.forEach { watchTab(it.id, it.session) }
@@ -503,6 +534,7 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     private fun watchTab(tabId: Int, session: GeckoSession) {
         for (item in installed) {
+            if (!item.enabled) continue
             val delegate = object : WebExtension.ActionDelegate {
                 override fun onBrowserAction(
                     extension: WebExtension,
@@ -604,9 +636,42 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
     }
 
     fun setEnabled(item: ExtItem, on: Boolean) {
-        val source = WebExtensionController.EnableSource.USER
+        val official = OfficialPlugins.isOfficial(item.id)
+        if (official) {
+            val off = !on
+            if (disabledOfficial[item.id] == off) {
+                refresh()
+                return
+            }
+            if (off) disabledOfficial[item.id] = true else disabledOfficial.remove(item.id)
+            sp.edit().apply {
+                if (off) putBoolean("off|" + item.id, true) else remove("off|" + item.id)
+                apply()
+            }
+        }
+        val source = if (official) {
+            WebExtensionController.EnableSource.APP
+        } else {
+            WebExtensionController.EnableSource.USER
+        }
         val r = if (on) controller.enable(item.ext, source) else controller.disable(item.ext, source)
-        r.accept({ refresh() }, { refresh() })
+        r.accept({
+            refresh()
+            if (official) {
+                // Disabling a WebExtension cannot undo DOM or CSS it already injected into open
+                // pages; reload them so the official plugin stops immediately.
+                openTabs?.invoke()?.forEach { it.reload() }
+            }
+        }, {
+            if (official) {
+                if (on) disabledOfficial.remove(item.id) else disabledOfficial[item.id] = true
+                sp.edit().apply {
+                    if (on) remove("off|" + item.id) else putBoolean("off|" + item.id, true)
+                    apply()
+                }
+            }
+            refresh()
+        })
     }
 
     fun uninstall(item: ExtItem) {

@@ -7,8 +7,10 @@
   var states = [];
   var preferredSpeed = 1;
   var preferredLoop = false;
-  // The browser's native controls are kept by default. "custom" switches to the plugin's player.
-  var preferredMode = 'native';
+  // The plugin's full player replaces the browser's native controls by default.
+  var preferredMode = 'custom';
+  var hidePrefs = {};
+  var hideStyleEl = null;
   var observedRoots = [];
   var toastHost = null;
   var toastTimer = 0;
@@ -89,6 +91,353 @@
       if (name && name.length < 110) return name;
     } catch (e) {}
     return '';
+  }
+
+  /** Sites whose video URLs are signed/encrypted or hidden in player JSON. */
+  function socialPlatform() {
+    var h = String(location.hostname || '').toLowerCase();
+    if (h === 'youtube.com' || h.endsWith('.youtube.com') || h === 'youtu.be' ||
+        h === 'youtube-nocookie.com' || h.endsWith('.youtube-nocookie.com')) return 'youtube';
+    if (h === 'facebook.com' || h.endsWith('.facebook.com') || h === 'fb.watch') return 'facebook';
+    if (h === 'twitter.com' || h.endsWith('.twitter.com') || h === 'x.com' || h.endsWith('.x.com')) return 'twitter';
+    return '';
+  }
+
+  function socialReferer(platform, url) {
+    if (platform === 'facebook' || /fbcdn\.net|facebook\.com/i.test(url)) return 'https://www.facebook.com/';
+    if (platform === 'twitter' || /twimg\.com|twitter\.com|x\.com/i.test(url)) return 'https://twitter.com/';
+    if (platform === 'youtube' || /youtube\.com|googlevideo\.com|ytimg\.com/i.test(url)) return 'https://www.youtube.com/';
+    return '';
+  }
+
+  /** A shareable link to the post/video itself (never an expiring CDN URL). */
+  function socialPageUrl(platform, sec) {
+    if (platform === 'youtube') {
+      var id = '';
+      try {
+        var m = /[?&]v=([A-Za-z0-9_-]{6,})/.exec(location.search);
+        if (m) id = m[1];
+        else {
+          var parts = location.pathname.split('/').filter(Boolean);
+          if ((parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') &&
+              /^[A-Za-z0-9_-]{6,}$/.test(parts[1] || '')) id = parts[1];
+        }
+      } catch (e) {}
+      if (id) {
+        var url = 'https://www.youtube.com/watch?v=' + id;
+        var t = Math.floor(Number(sec) || 0);
+        if (t > 0) url += '&t=' + t + 's';
+        return url;
+      }
+    }
+    if (platform === 'twitter') {
+      var sm = /(?:twitter\.com|x\.com)\/[^/]+\/status\/\d+/i.exec(location.pathname);
+      if (sm) return 'https://twitter.com' + sm[0];
+    }
+    return String(location.href || '').split('#')[0];
+  }
+
+  function unescapeMediaUrl(raw) {
+    return String(raw || '')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u0025/gi, '%')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .trim();
+  }
+
+  /** Reads a balanced JSON object following marker inside an inline script. */
+  function jsonAfter(text, marker) {
+    var idx = text.indexOf(marker);
+    if (idx < 0) return null;
+    var start = text.indexOf('{', idx + marker.length);
+    if (start < 0) return null;
+    var depth = 0;
+    var inStr = false;
+    var esc = false;
+    for (var i = start; i < text.length && i < start + 400000; i++) {
+      var c = text.charAt(i);
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) {
+          try { return JSON.parse(text.slice(start, i + 1)); } catch (e) { return null; }
+        }
+      }
+    }
+    return null;
+  }
+
+  function scriptTexts() {
+    var nodes = document.querySelectorAll ? document.querySelectorAll('script') : [];
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var t = nodes[i].textContent || '';
+      if (t) out.push(t);
+    }
+    return out;
+  }
+
+  /** YouTube plays MSE blobs; progressive URLs with audio+video come from its player response. */
+  function youtubeDirectUrls() {
+    var out = [];
+    var seen = {};
+    var texts = scriptTexts();
+    for (var i = 0; i < texts.length && out.length < 12; i++) {
+      var text = texts[i];
+      if (text.indexOf('streamingData') < 0) continue;
+      var root = text.indexOf('ytInitialPlayerResponse') >= 0
+        ? jsonAfter(text, 'ytInitialPlayerResponse') : null;
+      if (!root) root = jsonAfter(text, 'streamingData');
+      var sd = root && (root.streamingData || (root.url ? root : null));
+      if (!sd) continue;
+      var lists = [sd.formats || [], sd.adaptiveFormats || []];
+      for (var li = 0; li < lists.length; li++) {
+        for (var j = 0; j < lists[li].length && out.length < 12; j++) {
+          var f = lists[li][j];
+          if (!f || typeof f.url !== 'string' || !/^https:/i.test(f.url) || seen[f.url]) continue;
+          var mime = String(f.mimeType || f.type || '').split(';')[0].trim();
+          if (mime && !/^video\/|^audio\//i.test(mime)) continue;
+          seen[f.url] = true;
+          var codecs = String(f.mimeType || '');
+          out.push({
+            url: f.url,
+            mime: mime,
+            kind: /^audio\//i.test(mime) ? 'audio' : 'video',
+            progressive: li === 0 && (!!f.audioQuality || !!f.audioBitrate ||
+              /(mp4a|opus|aac|vorbis)/i.test(codecs)),
+            title: (f.qualityLabel || f.quality || (li === 0 ? 'Video' : 'Video only')) +
+              (mime ? ' ' + mime : ''),
+          });
+        }
+      }
+      if (out.length) break;
+    }
+    out.sort(function (a, b) { return (b.progressive ? 1 : 0) - (a.progressive ? 1 : 0); });
+    return out;
+  }
+
+  /** Facebook hides progressive mp4 URLs in escaped JSON fields (hd_src, playable_url, ...). */
+  function facebookDirectUrls() {
+    var out = [];
+    var seen = {};
+    function add(raw, title, priority) {
+      var u = unescapeMediaUrl(raw);
+      if (!/^https:\/\//i.test(u) || seen[u]) return;
+      if (!/(fbcdn\.net|facebook\.com)/i.test(u) || !/\.mp4(?:$|[?#])/i.test(u)) return;
+      seen[u] = true;
+      out.push({ url: u, mime: 'video/mp4', kind: 'video', title: title, progressive: priority });
+    }
+    var texts = scriptTexts();
+    var keyRe = /"(?:browser_native_hd_url|playable_url_quality_hd|hd_src|browser_native_sd_url|playable_url|sd_src)"\s*:\s*"([^"]+)"/gi;
+    for (var i = 0; i < texts.length; i++) {
+      var norm = texts[i].replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/\\u0025/gi, '%');
+      var m;
+      while ((m = keyRe.exec(norm)) && out.length < 12) {
+        var key = m[0].split('"')[1];
+        add(m[1], /hd|quality_hd/i.test(key) ? 'Facebook HD' : 'Facebook video', /hd|quality_hd/i.test(key));
+      }
+      var urlRe = /https?:\/\/[^"'\s<>\\]+?\.mp4(?:\?[^"'\s<>\\]*)?/gi;
+      var guard = 0;
+      while ((m = urlRe.exec(norm)) && guard < 20 && out.length < 12) {
+        guard++;
+        add(m[0], 'Facebook video', false);
+      }
+    }
+    out.sort(function (a, b) { return (b.progressive ? 1 : 0) - (a.progressive ? 1 : 0); });
+    return out;
+  }
+
+  /** Twitter/X uses signed video.twimg.com variants (mp4 is directly downloadable; m3u8 is not). */
+  function twitterDirectUrls() {
+    var out = [];
+    var seen = {};
+    var texts = scriptTexts();
+    var re = /https?:\/\/video\.twimg\.com\/[^"'\s<>\\]+?\.mp4(?:\?[^"'\s<>\\]*)?/gi;
+    for (var i = 0; i < texts.length && out.length < 12; i++) {
+      var norm = texts[i].replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
+      var m;
+      var guard = 0;
+      while ((m = re.exec(norm)) && guard < 20 && out.length < 12) {
+        guard++;
+        var u = unescapeMediaUrl(m[0]);
+        if (seen[u]) continue;
+        seen[u] = true;
+        out.push({ url: u, mime: 'video/mp4', kind: 'video', title: 'X / Twitter video', progressive: true });
+      }
+    }
+    return out;
+  }
+
+  function socialDirectUrls(platform) {
+    if (platform === 'youtube') return youtubeDirectUrls();
+    if (platform === 'facebook') return facebookDirectUrls();
+    if (platform === 'twitter') return twitterDirectUrls();
+    return [];
+  }
+
+  // Site-specific "hide distracting elements" rules, applied only on YouTube and Facebook.
+  var HIDE_PRESETS = {
+    youtube: [
+      {
+        key: 'ytShorts', label: 'Hide Shorts',
+        css: [
+          'ytd-reel-shelf-renderer',
+          'ytd-rich-section-renderer:has(ytd-reel-shelf-renderer)',
+          'ytd-shorts', 'ytm-shorts-lockup-view-model',
+          'ytd-rich-item-renderer:has(a[href^="/shorts/"])',
+          'ytd-grid-video-renderer:has(a[href^="/shorts/"])',
+          'ytd-video-renderer:has(a[href^="/shorts/"])',
+          'ytd-compact-video-renderer:has(a[href^="/shorts/"])',
+          'ytd-guide-entry-renderer:has(a[href^="/shorts"])',
+          'ytd-mini-guide-entry-renderer:has(a[href^="/shorts"])',
+        ],
+      },
+      {
+        key: 'ytRecommended', label: 'Hide recommended',
+        css: [
+          'ytd-watch-next-secondary-results-renderer #items',
+          '#related ytd-compact-video-renderer',
+          'ytd-secondary-search-container-renderer',
+          'ytd-recommendations-shelf-header-renderer',
+          'ytd-watch-next-secondary-results-renderer a[href^="/shorts/"]',
+        ],
+      },
+      {
+        key: 'ytComments', label: 'Hide comments',
+        css: ['ytd-comments', '#comments', 'ytd-comment-thread-renderer'],
+      },
+      {
+        key: 'ytAutoplay', label: 'Hide autoplay countdown',
+        css: [
+          'ytd-autoplay-toggle-renderer',
+          '.ytp-autonav-toggle-button-container',
+          '.ytp-autonav-endscreen-countdown-overlay',
+        ],
+      },
+    ],
+    facebook: [
+      {
+        key: 'fbReels', label: 'Hide Reels',
+        css: [
+          'a[href*="/reel/"]',
+          'div[role="feed"] > div:has(a[href*="/reel/"])',
+          '[aria-label*="Reels" i]',
+        ],
+      },
+      {
+        key: 'fbRecommended', label: 'Hide suggested posts',
+        css: [
+          '[aria-label*="Suggested" i]',
+          '[aria-label*="Recommended" i]',
+          '[aria-label*="People you may know" i]',
+          'div[role="feed"] > div:has([aria-label*="Suggested" i])',
+          'div[role="feed"] > div:has([aria-label*="Recommended" i])',
+        ],
+      },
+      {
+        key: 'fbComments', label: 'Hide comments',
+        css: ['[data-testid*="comment" i]', '[aria-label="Comments"]'],
+      },
+      {
+        key: 'fbSidebar', label: 'Hide right sidebar',
+        css: ['div[role="complementary"]'],
+      },
+    ],
+  };
+
+  function hideKey(key) { return 'baHide_' + key; }
+
+  function hideOptions(platform) { return HIDE_PRESETS[platform] || []; }
+
+  function loadHidePrefs() {
+    var keys = [];
+    for (var p in HIDE_PRESETS) {
+      var opts = HIDE_PRESETS[p];
+      for (var i = 0; i < opts.length; i++) keys.push(hideKey(opts[i].key));
+    }
+    try {
+      var req = browser.storage.local.get(keys);
+      if (req && req.then) {
+        req.then(function (v) {
+          if (!v) return;
+          for (var p2 in HIDE_PRESETS) {
+            var opts2 = HIDE_PRESETS[p2];
+            for (var j = 0; j < opts2.length; j++) {
+              hidePrefs[opts2[j].key] = !!v[hideKey(opts2[j].key)];
+            }
+          }
+          applySocialHides();
+          renderHideAll();
+        }, function () {});
+      }
+    } catch (e) {}
+  }
+
+  function saveHidePref(key) {
+    try {
+      var rec = {};
+      rec[hideKey(key)] = !!hidePrefs[key];
+      browser.storage.local.set(rec);
+    } catch (e) {}
+  }
+
+  function applySocialHides() {
+    var platform = socialPlatform();
+    var opts = hideOptions(platform);
+    var rules = [];
+    for (var i = 0; i < opts.length; i++) {
+      if (!hidePrefs[opts[i].key]) continue;
+      for (var j = 0; j < opts[i].css.length; j++) {
+        rules.push(opts[i].css[j] + ' { display: none !important; }');
+      }
+    }
+    if (!hideStyleEl) {
+      hideStyleEl = document.createElement('style');
+      hideStyleEl.id = 'ba-social-hides';
+      (document.head || document.documentElement).appendChild(hideStyleEl);
+    }
+    hideStyleEl.textContent = rules.join('\n');
+  }
+
+  function renderHideSection(st) {
+    if (!st || !st.hideSection) return;
+    var wrap = st.hideSection;
+    wrap.textContent = '';
+    var platform = socialPlatform();
+    var opts = hideOptions(platform);
+    if (!opts.length) return;
+    var label = document.createElement('div');
+    label.className = 'ba-settings-label';
+    label.textContent = (platform === 'youtube' ? 'YouTube' : 'Facebook') + ' \u00b7 hide distractions';
+    wrap.appendChild(label);
+    var row = document.createElement('div');
+    row.className = 'ba-settings-row';
+    for (var i = 0; i < opts.length; i++) {
+      (function (opt) {
+        var b = makeButton((hidePrefs[opt.key] ? '\u2713 ' : '') + opt.label, opt.label, 'wide');
+        b.classList.toggle('on', !!hidePrefs[opt.key]);
+        b.addEventListener('click', function () {
+          hidePrefs[opt.key] = !hidePrefs[opt.key];
+          saveHidePref(opt.key);
+          applySocialHides();
+          renderHideAll();
+        });
+        row.appendChild(b);
+      })(opts[i]);
+    }
+    wrap.appendChild(row);
+  }
+
+  function renderHideAll() {
+    for (var i = 0; i < states.length; i++) renderHideSection(states[i]);
   }
 
   function mediaKindFor(el, url, mime) {
@@ -193,14 +542,16 @@
       browser.storage.local.set({
         baMediaSpeed: preferredSpeed,
         baMediaLoop: preferredLoop,
-        baMediaMode: preferredMode,
+        baMediaMode2: preferredMode,
       });
     } catch (e) {}
   }
 
   function loadPrefs() {
     try {
-      var p = browser.storage.local.get(['baMediaSpeed', 'baMediaLoop', 'baMediaMode']);
+      // baMediaMode2 replaces the old baMediaMode preference: existing installs that had the
+      // old "native" (controls-only) mode are upgraded to the full custom player.
+      var p = browser.storage.local.get(['baMediaSpeed', 'baMediaLoop', 'baMediaMode2']);
       if (p && p.then) {
         p.then(function (v) {
           if (!v) return;
@@ -215,9 +566,11 @@
               updateState(states[j]);
             }
           }
-          if (v.baMediaMode === 'custom' || v.baMediaMode === 'native') {
-            preferredMode = v.baMediaMode;
+          if (v.baMediaMode2 === 'custom' || v.baMediaMode2 === 'native') {
+            preferredMode = v.baMediaMode2;
             applyModeEverywhere();
+          } else {
+            savePrefs();
           }
         }, function () {});
       }
@@ -247,6 +600,15 @@
       '  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);',
       '}',
       '.ba-wrap.custom .ba-panel { display: flex; }',
+      '.ba-titlebar {',
+      '  position: absolute; left: 0; right: 0; top: 0; display: none; align-items: center; gap: 8px;',
+      '  padding: 8px 10px; pointer-events: none; color: #fff;',
+      '  background: linear-gradient(rgba(0,0,0,.68), rgba(0,0,0,0));',
+      '  font: 600 13px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;',
+      '}',
+      '.ba-wrap.custom .ba-titlebar { display: flex; }',
+      '.ba-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+      '  text-shadow: 0 1px 3px rgba(0,0,0,.8); }',
       '.ba-row { display: flex; align-items: center; gap: 6px; min-width: 0; }',
       '.ba-row.actions { flex-wrap: wrap; }',
       '.ba-btn {',
@@ -329,6 +691,13 @@
 
     var trigger = makeButton('\u2699', 'Player settings', 'ba-trigger');
     wrap.appendChild(trigger);
+
+    var titlebar = document.createElement('div');
+    titlebar.className = 'ba-titlebar';
+    var titleText = document.createElement('div');
+    titleText.className = 'ba-title';
+    titlebar.appendChild(titleText);
+    wrap.appendChild(titlebar);
 
     var panel = document.createElement('div');
     panel.className = 'ba-panel';
@@ -432,6 +801,10 @@
     mediaRow.appendChild(setLinks);
     settingsEl.appendChild(mediaRow);
 
+    var hideSection = document.createElement('div');
+    hideSection.className = 'ba-hide-section';
+    settingsEl.appendChild(hideSection);
+
     wrap.appendChild(panel);
     wrap.appendChild(settingsEl);
 
@@ -443,7 +816,9 @@
     st.root = root;
     st.wrap = wrap;
     st.trigger = trigger;
+    st.titleText = titleText;
     st.settingsEl = settingsEl;
+    st.hideSection = hideSection;
     st.modeNote = modeNote;
     st.modeBtn = modeBtn;
     st.panel = panel;
@@ -564,19 +939,40 @@
     savePrefs();
   }
 
+  var nativePipActive = false;
+
+  /** GeckoView Android does not support HTML PiP; ask the browser's own PiP bridge instead. */
+  function askNativePip(on) {
+    try {
+      document.dispatchEvent(new CustomEvent('taskgecko:native-pip', { detail: { on: !!on } }));
+      nativePipActive = !!on;
+      return true;
+    } catch (e) { return false; }
+  }
+
   function togglePip(st) {
     var el = st.el;
     if (String(el.tagName).toLowerCase() !== 'video') return;
+    if (nativePipActive) {
+      askNativePip(false);
+      return;
+    }
     try {
       if (document.pictureInPictureElement === el) {
-        if (document.exitPictureInPicture) document.exitPictureInPicture().catch(function () {});
+        if (document.exitPictureInPicture) {
+          document.exitPictureInPicture().catch(function () { askNativePip(false); });
+        } else askNativePip(false);
       } else if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
         var p = el.requestPictureInPicture();
-        if (p && p.catch) p.catch(function () { toast('Picture-in-picture is not available'); });
-      } else {
+        if (p && p.catch) p.catch(function () {
+          if (!askNativePip(true)) toast('Picture-in-picture is not available');
+        });
+      } else if (!askNativePip(true)) {
         toast('Picture-in-picture is not available');
       }
-    } catch (e) { toast('Picture-in-picture is not available'); }
+    } catch (e) {
+      if (!askNativePip(true)) toast('Picture-in-picture is not available');
+    }
   }
 
   function toggleFullscreen(st) {
@@ -614,6 +1010,7 @@
     st.settingsOpen = open;
     st.wrap.classList.toggle('settings-open', open);
     if (open) {
+      renderHideSection(st);
       if (st.sheetOpen) {
         st.sheetOpen = false;
         st.wrap.classList.remove('sheet-open');
@@ -845,6 +1242,7 @@
       st.setFull.setAttribute('aria-label', st.setFull.title);
     }
     var title = cleanTitle(el.getAttribute('title') || el.getAttribute('aria-label') || pageTitle());
+    if (st.titleText) st.titleText.textContent = title;
     st.dl.title = 'Download ' + title;
     st.dl.setAttribute('aria-label', st.dl.title);
     if (st.setDl) {
@@ -976,6 +1374,9 @@
       if (!url) return;
       try { url = new URL(url, location.href).href; } catch (e) { return; }
       if (url.indexOf('javascript:') === 0) return;
+      // In-page MSE blob URLs cannot be copied or downloaded; real HTTP sources come from
+      // the network log and page link scan.
+      if (isBlob(url) || isData(url)) return;
       if (seen[url]) return;
       seen[url] = true;
       var title = cleanTitle(el && (el.getAttribute('title') || el.getAttribute('aria-label')) || pageTitle());
@@ -1052,6 +1453,28 @@
   function collectLinks() {
     var out = [];
     var seen = {};
+    var platform = socialPlatform();
+    if (platform) {
+      var direct = socialDirectUrls(platform);
+      for (var yi = 0; yi < direct.length; yi++) {
+        addLinkItem(out, seen, direct[yi].url, direct[yi].kind);
+      }
+      var watch = socialPageUrl(platform, 0);
+      if (watch && !seen[watch]) {
+        seen[watch] = true;
+        out.push({
+          url: watch,
+          kind: 'link',
+          title: platform === 'youtube' ? 'YouTube video page' :
+            (platform === 'facebook' ? 'Facebook video page' : 'X / Twitter post'),
+          mime: '',
+          size: 0,
+          duration: 0,
+          source: 'link',
+          pageUrl: location.href,
+        });
+      }
+    }
     try {
       var entries = performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
       for (var i = 0; i < entries.length && out.length < 80; i++) {
@@ -1166,18 +1589,67 @@
     return name;
   }
 
+  /** Direct HTTP media URLs, progressive YouTube formats first, never page or blob URLs. */
+  function httpCandidates(st) {
+    var out = [];
+    var seen = {};
+    var platform = socialPlatform();
+    function add(url, title) {
+      if (!isHttp(url) || isPlaylist(url) || seen[url]) return;
+      if (platform && !/fbcdn\.net|facebook\.com|twimg\.com|googlevideo\.com|ytimg\.com|video\.twimg/i.test(url)) {
+        // Skip the page/post link itself; it is not a media file.
+        return;
+      }
+      seen[url] = true;
+      out.push({ url: url, title: title || '' });
+    }
+    if (platform) {
+      var direct = socialDirectUrls(platform);
+      for (var i = 0; i < direct.length; i++) add(direct[i].url, direct[i].title);
+    }
+    add(bestMediaUrl(st.el));
+    var links = collectLinks();
+    for (var j = 0; j < links.length; j++) {
+      if (links[j].kind !== 'link') add(links[j].url, links[j].title);
+    }
+    return out;
+  }
+
   function downloadState(st) {
     var el = st.el;
-    var url = bestMediaUrl(el);
-    if (!url) {
-      toast('No downloadable link found for this media');
-      toggleLinksSheet(st, true);
+    var candidates = httpCandidates(st);
+    if (candidates.length) {
+      var url = candidates[0].url;
+      var name = suggestDownloadName(el, url);
+      toast('Starting download...');
+      var headers = {};
+      var ref = socialReferer(socialPlatform(), url);
+      if (ref) headers.Referer = ref;
+      try {
+        var p = browser.runtime.sendMessage({
+          op: 'download_media', url: url, filename: name, headers: headers,
+        });
+        if (p && p.then) {
+          p.then(function (r) {
+            if (r && r.ok) toast('Download started: ' + name);
+            else {
+              toast('Could not download: ' + ((r && r.error) || 'unknown error'));
+              toggleLinksSheet(st, true);
+            }
+          }, function (e) {
+            toast('Could not download: ' + String(e && e.message || e));
+          });
+        }
+      } catch (e) {
+        toast('Could not start the download');
+      }
       return;
     }
-    var name = suggestDownloadName(el, url);
-    if (isBlob(url) || isData(url)) {
+    var raw = bestMediaUrl(el);
+    if (isBlob(raw) || isData(raw)) {
+      var blobName = suggestDownloadName(el, raw);
       toast('Preparing download...');
-      downloadBlobInPage(url, name).then(function (ok) {
+      downloadBlobInPage(raw, blobName).then(function (ok) {
         if (ok) toast('Download started');
         else {
           toast('This is an in-page stream; use Links to find its source');
@@ -1186,35 +1658,21 @@
       });
       return;
     }
-    if (!isHttp(url) && !isData(url)) {
-      toast('This link cannot be downloaded directly');
-      return;
-    }
-    toast('Starting download...');
-    try {
-      var p = browser.runtime.sendMessage({ op: 'download_media', url: url, filename: name });
-      if (p && p.then) {
-        p.then(function (r) {
-          if (r && r.ok) toast('Download started: ' + name);
-          else {
-            toast('Could not download: ' + ((r && r.error) || 'unknown error'));
-            toggleLinksSheet(st, true);
-          }
-        }, function (e) {
-          toast('Could not download: ' + String(e && e.message || e));
-        });
-      }
-    } catch (e) {
-      toast('Could not start the download');
-    }
+    toast('No downloadable link found for this media');
+    toggleLinksSheet(st, true);
   }
 
   function copyState(st) {
-    var url = bestMediaUrl(st.el);
-    if (!url) {
-      toast('No media link found');
+    var platform = socialPlatform();
+    if (platform) {
+      copyText(socialPageUrl(platform, st.el.currentTime)).then(function (ok) {
+        toast(ok ? 'Video link copied' : 'Could not copy the link');
+      });
       return;
     }
+    var candidates = httpCandidates(st);
+    var url = candidates.length ? candidates[0].url : bestMediaUrl(st.el);
+    if (!url) url = location.href;
     copyText(url).then(function (ok) {
       toast(ok ? 'Media link copied' : 'Could not copy the link');
     });
@@ -1287,7 +1745,11 @@
           toast('Starting download...');
           var filename = item.title || baseName(item.url) || 'media';
           if (!/\.[a-z0-9]{2,6}$/i.test(filename)) filename += '.mp4';
-          browser.runtime.sendMessage({ op: 'download_media', url: item.url, filename: filename }).then(function (r) {
+          var ref = socialReferer(socialPlatform(), item.url);
+          var headers = ref ? { Referer: ref } : {};
+          browser.runtime.sendMessage({
+            op: 'download_media', url: item.url, filename: filename, headers: headers,
+          }).then(function (r) {
             if (r && r.ok) toast('Download started');
             else toast('Could not download: ' + ((r && r.error) || 'unknown error'));
           }, function (e) {
@@ -1414,6 +1876,8 @@
 
   function init() {
     loadPrefs();
+    loadHidePrefs();
+    renderHideAll();
     var events = ['play', 'playing', 'pause', 'ended', 'loadedmetadata', 'durationchange',
       'volumechange', 'ratechange', 'timeupdate', 'seeking', 'seeked', 'progress'];
     for (var i = 0; i < events.length; i++) {

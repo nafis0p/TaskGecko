@@ -15,6 +15,10 @@
 **Fixes**
 - MCP Registry discovery search no longer closes the app on unexpected replies or link/engine errors: results are sanitized and capped, malformed entries are skipped, and any search failure is shown as a message instead of crashing.
 - Official plugins no longer cause the extension on/off switch to flip repeatedly: their private-browsing permission is fixed to off in the manifest, and extension list refreshes no longer revoke private permission and reload bundled add-ons in a loop.
+- Translation now works on phones where Firefox's on-device engine is not supported: an explicit online fallback sends the page's visible text to Google Translate only when you tap Translate, and Show original page restores it.
+- Picture-in-picture now uses Android's floating window from the Video & audio plugin too (GeckoView's web PiP API is unreliable on Android), with fallbacks for aspect-ratio rejection.
+- Turning off an official plugin from Manage extensions now really stops it: the choice is remembered across app upgrades, applied with the embedder disable source, and open pages are reloaded to remove injected DOM/CSS.
+- Video & audio now replaces the browser's controls with the full custom player by default, with special link copy and direct stream download for YouTube, Facebook and X/Twitter, plus site-specific settings to hide distracting elements (YouTube Shorts, recommended videos, comments and autoplay countdowns; Facebook Reels, suggested posts, comments and right sidebar) and a button to switch back to the default player.
 
 **Known limits**
 - MCP connectors support only remote Streamable HTTP over HTTPS. OAuth sign-in works for services that support dynamic client registration; some OAuth services still need a PAT or API key entered as a header.

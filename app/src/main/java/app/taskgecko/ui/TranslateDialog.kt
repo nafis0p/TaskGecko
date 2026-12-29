@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.taskgecko.browser.BrowserController
 import app.taskgecko.browser.GeckoSettled
+import app.taskgecko.browser.OnlineTranslation
 import app.taskgecko.browser.awaitSettled
 import app.taskgecko.data.AppPrefs
 import kotlinx.coroutines.CancellationException
@@ -56,9 +57,9 @@ private fun languageName(list: List<TranslateLanguage>, code: String): String =
     findLanguage(list, code)?.label ?: code
 
 /**
- * Translate the page with Firefox Translations (Mozilla Bergamot). The engine runs on the phone:
- * page text is never sent to Google or any other translation service. A language model that is
- * not on the phone yet is downloaded once from Mozilla's servers.
+ * Translate the page. Firefox Translations (Mozilla Bergamot) runs on the phone when supported;
+ * on devices where its engine is unavailable, an explicit online fallback translates the visible
+ * page text through Google Translate only after the user taps Translate.
  */
 @Composable
 internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClose: () -> Unit) {
@@ -66,14 +67,24 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf("") }
     var loadTry by remember { mutableStateOf(0) }
+    var online by remember { mutableStateOf(false) }
     var fromLanguages by remember { mutableStateOf<List<TranslateLanguage>>(emptyList()) }
     var toLanguages by remember { mutableStateOf<List<TranslateLanguage>>(emptyList()) }
     var fromCode by remember { mutableStateOf("") }
     var toCode by remember { mutableStateOf("") }
 
+    fun useOnlineFallback() {
+        online = true
+        loading = false
+        loadError = ""
+        fromLanguages = OnlineTranslation.fromLanguages.map { TranslateLanguage(it.code, it.label) }
+        toLanguages = OnlineTranslation.toLanguages.map { TranslateLanguage(it.code, it.label) }
+    }
+
     LaunchedEffect(loadTry) {
         loading = true
         loadError = ""
+        online = false
         val supported = try {
             TranslationsController.RuntimeTranslation.isTranslationsEngineSupported()
                 .awaitSettled(ENGINE_CHECK_TIMEOUT_MS)
@@ -85,19 +96,12 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
         when (supported) {
             is GeckoSettled.Value -> {
                 if (supported.value != true) {
-                    loading = false
-                    loadError = "Translation is not supported on this device."
+                    useOnlineFallback()
                     return@LaunchedEffect
                 }
             }
-            is GeckoSettled.Failed -> {
-                loading = false
-                loadError = "Could not check whether translation is available. Try again."
-                return@LaunchedEffect
-            }
-            GeckoSettled.Timeout -> {
-                loading = false
-                loadError = "The translation engine did not respond. Check your connection and try again."
+            is GeckoSettled.Failed, GeckoSettled.Timeout -> {
+                useOnlineFallback()
                 return@LaunchedEffect
             }
         }
@@ -120,16 +124,11 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                 toLanguages = tos
                 loading = false
                 if (froms.isEmpty() || tos.isEmpty()) {
-                    loadError = "No translation languages are available on this device. Check your connection and try again."
+                    useOnlineFallback()
                 }
             }
-            is GeckoSettled.Failed -> {
-                loading = false
-                loadError = "Could not load the translation languages. Check your connection and try again."
-            }
-            GeckoSettled.Timeout -> {
-                loading = false
-                loadError = "Loading the translation languages took too long. Check your connection and try again."
+            is GeckoSettled.Failed, GeckoSettled.Timeout -> {
+                useOnlineFallback()
             }
         }
     }
@@ -138,7 +137,11 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
     LaunchedEffect(fromLanguages, toLanguages, tab.translationFrom, tab.translationTo, tab.translationDetected) {
         if (fromLanguages.isNotEmpty() && fromLanguages.none { it.code == fromCode }) {
             val wantedFrom = tab.translationFrom.ifBlank { tab.translationDetected }
-            fromCode = findLanguage(fromLanguages, wantedFrom)?.code ?: fromLanguages.first().code
+            fromCode = if (online) {
+                findLanguage(fromLanguages, wantedFrom)?.code ?: "auto"
+            } else {
+                findLanguage(fromLanguages, wantedFrom)?.code ?: fromLanguages.first().code
+            }
         }
         if (toLanguages.isNotEmpty() && toLanguages.none { it.code == toCode }) {
             val wantedTo = tab.translationTo.ifBlank {
@@ -156,7 +159,7 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
     fun startTranslation() {
         if (fromCode.isBlank() || toCode.isBlank() || fromCode == toCode) return
         prefs.chooseTranslateTarget(toCode)
-        tab.translatePage(fromCode, toCode)
+        if (online) tab.translatePageOnline(fromCode, toCode) else tab.translatePage(fromCode, toCode)
     }
 
     AlertDialog(
@@ -174,8 +177,14 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "On-device translation by Firefox (Bergamot). The page text is not sent to Google " +
-                        "or another translation service; a missing language model is downloaded once from Mozilla.",
+                    if (online) {
+                        "On-device translation is not available on this phone. When you tap Translate, " +
+                            "the page's visible text is sent to Google Translate and the translated text " +
+                            "is shown on the page. Nothing is sent before you tap Translate."
+                    } else {
+                        "On-device translation by Firefox (Bergamot). The page text is not sent to Google " +
+                            "or another translation service; a missing language model is downloaded once from Mozilla."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -199,6 +208,7 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
+                    TextButton(onClick = { useOnlineFallback() }) { Text("Use online translation") }
                     TextButton(onClick = { loadTry++ }) { Text("Try again") }
                 } else {
                     LanguagePicker(
@@ -229,7 +239,8 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                "Translating... the first use downloads the language model.",
+                                if (online) "Translating online..." else
+                                    "Translating... the first use downloads the language model.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

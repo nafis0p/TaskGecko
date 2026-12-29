@@ -487,11 +487,21 @@ class MainActivity : ComponentActivity() {
         var rh = h
         if (rw > rh * 2.39f) rw = (rh * 2.39f).toInt().coerceAtLeast(1)
         else if (rh > rw * 2.39f) rh = (rw * 2.39f).toInt().coerceAtLeast(1)
+        val builders = listOf<() -> PictureInPictureParams>(
+            { PictureInPictureParams.Builder().setAspectRatio(Rational(rw, rh)).build() },
+            { PictureInPictureParams.Builder().build() },
+        )
+        for (make in builders) {
+            try {
+                if (enterPictureInPictureMode(make())) return true
+            } catch (e: Exception) {
+                // Some devices reject an aspect ratio or require the no-argument call below.
+            }
+        }
         return try {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(rw, rh))
-                .build()
-            enterPictureInPictureMode(params)
+            @Suppress("DEPRECATION")
+            enterPictureInPictureMode()
+            true
         } catch (e: Exception) {
             false
         }

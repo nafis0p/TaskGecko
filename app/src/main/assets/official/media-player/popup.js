@@ -126,11 +126,16 @@
       dl.addEventListener('click', function () {
         dl.disabled = true;
         dl.textContent = 'Starting...';
+        var headers = {};
+        if (/fbcdn\.net|facebook\.com/i.test(item.url)) headers.Referer = 'https://www.facebook.com/';
+        else if (/twimg\.com|twitter\.com|x\.com/i.test(item.url)) headers.Referer = 'https://twitter.com/';
+        else if (/youtube\.com|googlevideo\.com|ytimg\.com/i.test(item.url)) headers.Referer = 'https://www.youtube.com/';
         browser.runtime.sendMessage({
           op: 'download_media',
           url: item.url,
           filename: titleFor(item),
-          pageTitle: subtitle.textContent
+          pageTitle: subtitle.textContent,
+          headers: headers
         }).then(function (r) {
           if (r && r.ok) {
             showStatus('Download started: ' + titleFor(item));

@@ -231,12 +231,20 @@ async function downloadMedia(msg) {
     return { ok: false, error: 'Downloads are not available' };
   }
   var name = sanitizeName(msg.filename || msg.title || '', url);
+  var headers = msg.headers && typeof msg.headers === 'object' ? msg.headers : {};
+  if (!headers.Referer) {
+    if (/fbcdn\.net|facebook\.com/i.test(url)) headers.Referer = 'https://www.facebook.com/';
+    else if (/twimg\.com|twitter\.com|x\.com/i.test(url)) headers.Referer = 'https://twitter.com/';
+    else if (/youtube\.com|googlevideo\.com|ytimg\.com/i.test(url)) headers.Referer = 'https://www.youtube.com/';
+  }
   try {
-    var id = await browser.downloads.download({ url: url, filename: name, saveAs: false });
+    var opts = { url: url, filename: name, saveAs: false };
+    if (Object.keys(headers).length) opts.headers = headers;
+    var id = await browser.downloads.download(opts);
     return { ok: true, id: id };
   } catch (e) {
     try {
-      var id2 = await browser.downloads.download({ url: url, saveAs: false });
+      var id2 = await browser.downloads.download({ url: url, filename: name, saveAs: false });
       return { ok: true, id: id2 };
     } catch (e2) {
       return { ok: false, error: String((e2 && e2.message) || (e && e.message) || e2 || 'Download failed') };

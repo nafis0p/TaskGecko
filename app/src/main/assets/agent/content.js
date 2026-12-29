@@ -211,6 +211,13 @@
   var port = createBridgePort();
   // Connect right away, so the handshake starts while the document is still parsing.
   try { port.ensure(); } catch (e) {}
+  // The official video plugin asks the browser's own Android PiP window when HTML PiP is
+  // unavailable in GeckoView.
+  document.addEventListener('taskgecko:native-pip', function (e) {
+    try {
+      port.postMessage({ type: 'native-pip', on: !!(e && e.detail && e.detail.on) });
+    } catch (err) {}
+  }, true);
   var acting = false; // true while the agent itself is acting (its events are not "user" events)
 
   // ---------------------------------------------------------------- background playback
@@ -562,6 +569,76 @@
       try { window.dispatchEvent(new Event('resize')); } catch (e) {}
     }
     return { ok: true, active: false };
+  }
+
+  // ---------------------------------------------------------------- online translation fallback
+  // Used only when GeckoView's on-device Bergamot engine is not supported: the app collects these
+  // visible text nodes, translates them, and writes the translated lines back in the same order.
+  var translateNodes = null;
+
+  function translateCollect() {
+    var root = document.body || document.documentElement;
+    if (!root || !document.createTreeWalker) return { ok: false, msg: 'No page text found.' };
+    var nodes = [];
+    var lines = [];
+    var total = 0;
+    try {
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: function (n) {
+          var p = n.parentElement;
+          if (!p || !p.isConnected) return NodeFilter.FILTER_REJECT;
+          var tag = String(p.tagName || '').toLowerCase();
+          if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template' ||
+              tag === 'textarea' || tag === 'svg' || tag === 'code' || tag === 'pre') {
+            return NodeFilter.FILTER_REJECT;
+          }
+          if (p.isContentEditable || (p.closest && p.closest('[translate="no"]'))) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          var text = String(n.nodeValue || '').replace(/\s+/g, ' ').trim();
+          if (text.length < 2) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      }, false);
+      var n;
+      while ((n = walker.nextNode()) && nodes.length < 1200 && total < 24000) {
+        var text = String(n.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (total + text.length > 24000) break;
+        n.__tgOrig = n.nodeValue;
+        nodes.push(n);
+        lines.push(text);
+        total += text.length;
+      }
+    } catch (e) {
+      return { ok: false, msg: String(e && e.message || e) };
+    }
+    if (!nodes.length) return { ok: false, msg: 'No translatable text found on this page.' };
+    translateNodes = nodes;
+    return { ok: true, text: lines.join('\n'), count: nodes.length };
+  }
+
+  function translateApply(text) {
+    if (!translateNodes || !translateNodes.length) return { ok: false, msg: 'No collected text to replace.' };
+    var lines = String(text || '').split('\n');
+    var count = Math.min(translateNodes.length, lines.length);
+    for (var i = 0; i < count; i++) {
+      try { translateNodes[i].nodeValue = lines[i]; } catch (e) {}
+    }
+    return { ok: true, count: count };
+  }
+
+  function translateRestore() {
+    if (translateNodes) {
+      for (var i = 0; i < translateNodes.length; i++) {
+        try {
+          if (typeof translateNodes[i].__tgOrig === 'string') {
+            translateNodes[i].nodeValue = translateNodes[i].__tgOrig;
+          }
+        } catch (e) {}
+      }
+      translateNodes = null;
+    }
+    return { ok: true };
   }
 
   // Videos can live inside closed shadow trees (custom players). The scan is capped so it never
@@ -1472,6 +1549,17 @@
         pp = { ok: false, msg: String(e && e.message ? e.message : e) };
       }
       port.postMessage({ type: 'reply', rid: msg.rid, data: pp });
+      return;
+    }
+    if (msg.op === 'translate_collect' || msg.op === 'translate_apply' || msg.op === 'translate_restore') {
+      var tr;
+      try {
+        tr = msg.op === 'translate_collect' ? translateCollect() :
+          (msg.op === 'translate_apply' ? translateApply(msg.text) : translateRestore());
+      } catch (e) {
+        tr = { ok: false, msg: String(e && e.message ? e.message : e) };
+      }
+      port.postMessage({ type: 'reply', rid: msg.rid, data: tr });
       return;
     }
     if (msg.op === 'fill_login') {

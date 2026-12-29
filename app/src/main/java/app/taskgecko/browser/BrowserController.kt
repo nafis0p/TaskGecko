@@ -23,7 +23,10 @@ import app.taskgecko.data.SavedGroup
 import app.taskgecko.data.SavedTab
 import app.taskgecko.data.SavedTabs
 import app.taskgecko.data.TabStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -184,6 +187,7 @@ class BrowserController(context: Context) {
 
     /** Asks the activity to enter Android's picture-in-picture window with this video shape. */
     var onEnterPictureInPicture: ((Int, Int) -> Boolean)? = null
+    private val pipScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** True while the activity is in the picture-in-picture window (only the page is shown). */
     var pipActive by mutableStateOf(false)
@@ -1513,10 +1517,26 @@ class BrowserController(context: Context) {
         val entered = onEnterPictureInPicture?.invoke(width, height) ?: false
         if (!entered) {
             t.exitPip()
-            return "Picture-in-picture is not available right now."
+            return "Picture-in-picture could not open. Check the app's picture-in-picture permission in Android settings."
         }
         pipActive = true
         return null
+    }
+
+    /**
+     * Called when the page's video plugin asks for Android's PiP window (GeckoView Android does
+     * not implement the web requestPictureInPicture API reliably).
+     */
+    fun requestNativePip(on: Boolean) {
+        if (!on) {
+            for (t in allTabs()) t.exitPip()
+            setPipMode(false)
+            return
+        }
+        pipScope.launch {
+            val err = enterPictureInPicture()
+            if (err != null) Toast.makeText(appContext, err, Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Called by the activity when its picture-in-picture state changes. */

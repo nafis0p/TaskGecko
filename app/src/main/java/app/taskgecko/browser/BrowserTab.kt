@@ -174,8 +174,12 @@ class BrowserTab internal constructor(
     var isPdf by mutableStateOf(false)
         private set
 
-    /** True while Firefox's on-device translation is showing the page in another language. */
+    /** True while a translation (on-device or online fallback) is showing on the page. */
     var translationActive by mutableStateOf(false)
+        private set
+
+    /** True when the active translation was produced by the online fallback. */
+    var onlineTranslationActive by mutableStateOf(false)
         private set
 
     /** True while the translation engine is preparing or downloading its language model. */
@@ -322,6 +326,10 @@ class BrowserTab internal constructor(
                     } else {
                         sendAskAiState(port)
                     }
+                }
+                // The official video plugin asks for Android's PiP window.
+                "native-pip" -> {
+                    if (isTopOrTopFrame(port)) owner.requestNativePip(m.optBoolean("on"))
                 }
                 // The page has a login form (or no longer has one).
                 "loginform" -> {
@@ -640,6 +648,7 @@ class BrowserTab internal constructor(
         translationJob?.cancel()
         translationJob = null
         translationActive = false
+        onlineTranslationActive = false
         translationBusy = false
         translationFrom = ""
         translationTo = ""
@@ -787,9 +796,93 @@ class BrowserTab internal constructor(
         }
     }
 
+    /**
+     * Online fallback when GeckoView's on-device engine is not supported. Collects visible text
+     * from the page, sends it to the translation service only after the user tapped Translate,
+     * and writes the translated lines back into the same text nodes.
+     */
+    fun translatePageOnline(from: String, to: String) {
+        if (isHome || pageError != null || !opened) return
+        val tabSession = session
+        val seq = ++translationSeq
+        translationJob?.cancel()
+        translationError = ""
+        translationBusy = true
+        translationFrom = from
+        translationTo = to
+        translationJob = translationScope.launch {
+            val frame = topFrame(6000)
+            if (frame == null || seq != translationSeq || session !== tabSession) {
+                if (seq == translationSeq) {
+                    translationBusy = false
+                    translationError = "The page did not respond. Try again."
+                }
+                return@launch
+            }
+            val collected = ask(frame, JSONObject().put("op", "translate_collect"), 8000)
+            if (collected == null || collected.optBoolean("ok") == false || seq != translationSeq) {
+                if (seq == translationSeq) {
+                    translationBusy = false
+                    translationError = collected?.optString("msg").orEmpty()
+                        .ifBlank { "No translatable text found on this page." }
+                }
+                return@launch
+            }
+            val text = collected.optString("text")
+            val src = if (from == "auto") "auto" else from
+            val translated = try {
+                OnlineTranslation.translate(text, src, to)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (seq == translationSeq) {
+                    translationBusy = false
+                    translationError = "Online translation failed. Check your connection and try again."
+                }
+                return@launch
+            }
+            if (seq != translationSeq || session !== tabSession) return@launch
+            val applied = ask(frame, JSONObject().put("op", "translate_apply").put("text", translated), 8000)
+            if (seq != translationSeq || session !== tabSession) return@launch
+            translationBusy = false
+            if (applied?.optBoolean("ok") == true) {
+                translationActive = true
+                onlineTranslationActive = true
+                translationError = ""
+            } else {
+                translationError = "Could not show the translated text. Try again."
+            }
+        }
+    }
+
     /** Puts the original, untranslated page back. */
     fun restoreOriginalPage() {
         if (!opened) return
+        if (onlineTranslationActive) {
+            val tabSession = session
+            val seq = ++translationSeq
+            translationJob?.cancel()
+            translationError = ""
+            translationBusy = true
+            translationJob = translationScope.launch {
+                val frame = topFrame(4000)
+                if (seq != translationSeq || session !== tabSession) return@launch
+                val res = if (frame != null) ask(frame, JSONObject().put("op", "translate_restore"), 8000) else null
+                if (seq != translationSeq || session !== tabSession) return@launch
+                if (seq != translationSeq) return@launch
+                translationBusy = false
+                if (res?.optBoolean("ok") != false) {
+                    translationActive = false
+                    onlineTranslationActive = false
+                    translationFrom = ""
+                    translationTo = ""
+                    translationError = ""
+                } else {
+                    translationError = "Could not show the original page. Try again."
+                }
+            }
+            return
+        }
         val translation = session.sessionTranslation
         if (translation == null) {
             translationBusy = false
