@@ -894,13 +894,20 @@ private fun InstalledRow(item: ExtItem, browser: BrowserController, onOpenTab: (
                 Column(Modifier.weight(1f)) {
                     Text("Allow in private tabs", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        if (privateOn) "Runs in private tabs." else "Off in private tabs.",
+                        if (item.official) {
+                            "Official plugins run in normal tabs only."
+                        } else if (privateOn) {
+                            "Runs in private tabs."
+                        } else {
+                            "Off in private tabs."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Switch(
                     checked = privateOn,
+                    enabled = !item.official,
                     onCheckedChange = { browser.extensions.setAllowedInPrivate(item, it) },
                 )
             }
@@ -1061,6 +1068,7 @@ private fun ExtensionDetailsDialog(
                     )
                     Switch(
                         checked = privateOn,
+                        enabled = !item.official,
                         onCheckedChange = { browser.extensions.setAllowedInPrivate(item, it) },
                     )
                 }

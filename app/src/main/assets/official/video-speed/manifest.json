@@ -1,5 +1,6 @@
 {
   "manifest_version": 2,
+  "incognito": "not_allowed",
   "name": "Video speed",
   "version": "1.1",
   "description": "Adds a small button on pages with video to cycle the playback speed: 1x, 1.25x, 1.5x and 2x.",

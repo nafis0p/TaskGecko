@@ -445,10 +445,12 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // A linkage or engine error while searching should show a message, not close the app.
                 results = emptyList()
                 searched = true
-                searchError = e.message ?: "Search failed. Check your connection and try again."
+                searchError = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Search failed. Check your connection and try again."
             } finally {
                 searching = false
             }

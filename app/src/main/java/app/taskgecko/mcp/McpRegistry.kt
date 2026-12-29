@@ -93,8 +93,30 @@ data class RegistryResolution(
 private val mcpJson = Json { ignoreUnknownKeys = true }
 private val PLACEHOLDER = Regex("\\{([^{}]+)}")
 
+/** Removes characters that can break Android text layout (control chars, lone surrogates). */
+private fun cleanText(raw: String): String = buildString(raw.length) {
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        when {
+            c == '\t' || c == '\n' || c == '\r' -> append(c)
+            c.code < 0x20 || c.code == 0x7F -> Unit
+            c.isHighSurrogate() -> {
+                if (i + 1 < raw.length && raw[i + 1].isLowSurrogate()) {
+                    append(c)
+                    append(raw[i + 1])
+                    i++
+                }
+            }
+            c.isLowSurrogate() -> Unit
+            else -> append(c)
+        }
+        i++
+    }
+}
+
 private fun JsonObject.str(name: String): String =
-    (this[name] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    (this[name] as? JsonPrimitive)?.contentOrNull?.trim()?.let(::cleanText).orEmpty()
 
 private fun JsonObject.bool(name: String): Boolean? =
     (this[name] as? JsonPrimitive)?.booleanOrNull
@@ -157,15 +179,15 @@ object McpRegistry {
         val lower = q.lowercase()
         for ((keyword, exactName) in pinnedServers) {
             if (!lower.contains(keyword)) continue
-            val pinned = try {
+            // A pinned lookup is a bonus: if it fails for any reason, the main search still runs.
+            val pinned = runCatching {
                 fetch(http, exactName, limit = 10).filter { it.registryName.equals(exactName, ignoreCase = true) }
-            } catch (e: IOException) {
-                emptyList()
-            }
+            }.getOrDefault(emptyList())
             for (item in pinned) if (seen.add(item.registryName)) out.add(item)
         }
         for (item in fetch(http, q, limit = 50)) if (seen.add(item.registryName)) out.add(item)
-        out
+        // Keep the result list small enough to render comfortably in a scrollable settings card.
+        out.take(25)
     }
 
     /**
@@ -255,7 +277,8 @@ object McpRegistry {
                 val official = meta?.get("io.modelcontextprotocol.registry/official") as? JsonObject
                 if (official?.bool("isLatest") == false) continue
                 val srv = wrapper["server"] as? JsonObject ?: continue
-                val parsed = parseServer(srv) ?: continue
+                // One malformed registry entry must never take down the whole search.
+                val parsed = runCatching { parseServer(srv) }.getOrNull() ?: continue
                 if (seen.add(parsed.registryName)) out.add(parsed)
             }
             return out

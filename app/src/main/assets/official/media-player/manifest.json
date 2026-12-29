@@ -1,5 +1,6 @@
 {
   "manifest_version": 2,
+  "incognito": "not_allowed",
   "name": "Video & audio",
   "version": "1.1",
   "description": "Keeps the default player controls by default and adds a small settings button beside each video to switch to a full custom player, change speed and loop, find media links and download.",

@@ -1,5 +1,6 @@
 {
   "manifest_version": 2,
+  "incognito": "not_allowed",
   "name": "Dark pages",
   "version": "1.0",
   "description": "Turns light pages dark with a colour inversion that keeps photos and videos looking normal.",

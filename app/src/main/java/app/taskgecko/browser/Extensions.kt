@@ -79,7 +79,11 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     init {
         for ((k, v) in sp.all) {
-            if (v is Boolean && k.startsWith("private|")) privateAllowed[k.removePrefix("private|")] = v
+            if (v !is Boolean || !k.startsWith("private|")) continue
+            val id = k.removePrefix("private|")
+            // Official plugins are built-ins with "incognito": "not_allowed", so Gecko always
+            // denies private access for them. Forget older choices to keep the switch truthful.
+            if (!OfficialPlugins.isOfficial(id)) privateAllowed[id] = v
         }
     }
 
@@ -200,6 +204,9 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
 
     /** Turns "Allow in private tabs" on or off for one add-on and saves the choice. */
     fun setAllowedInPrivate(item: ExtItem, allow: Boolean) {
+        // GeckoView enforces incognito: not_allowed on built-in official plugins; asking it to
+        // allow private access would fail, and disabling it would reload the add-on for nothing.
+        if (OfficialPlugins.isOfficial(item.id)) return
         if (allowsInPrivate(item.id) == allow) return
         saveAllowedPrivate(item.id, allow)
         controller.setAllowedInPrivateBrowsing(item.ext, allow).accept(
@@ -462,14 +469,14 @@ class Extensions(private val runtime: GeckoRuntime, context: Context) {
                 val exts = (list ?: emptyList()).filter {
                     !it.isBuiltIn || OfficialPlugins.isOfficial(it.id)
                 }
+                // Do not reconcile private-browsing permission here: GeckoView re-grants
+                // internal:privateBrowsingAllowed to privileged built-ins on every startup, so
+                // revoking it from refresh() would reload the add-on, emit another add-on event,
+                // and loop forever. Private access is only changed by setAllowedInPrivate().
                 for (e in exts) {
                     e.setActionDelegate(actionDelegate)
                     e.setTabDelegate(tabDelegate)
                     runCatching { e.setDownloadDelegate(downloadDelegate) }
-                    val allowPrivate = allowsInPrivate(e.id)
-                    if ((e.metaData?.allowedInPrivateBrowsing ?: false) != allowPrivate) {
-                        runCatching { controller.setAllowedInPrivateBrowsing(e, allowPrivate) }
-                    }
                 }
                 val items = exts.map { toItem(it) }
                 installed.clear()
