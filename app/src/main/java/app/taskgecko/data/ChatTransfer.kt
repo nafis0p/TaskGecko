@@ -29,6 +29,7 @@ data class ChatExport(
 object ChatTransfer {
     const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
     private const val APP_ID = "taskgecko-chats"
+    private const val LEGACY_APP_ID = "browser-agent-chats"
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val pretty = Json {
@@ -61,7 +62,7 @@ object ChatTransfer {
             is JsonObject -> {
                 if (root.containsKey("chats")) {
                     val app = (root["app"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    if (app != null && app != APP_ID) {
+                    if (app != null && app != APP_ID && app != LEGACY_APP_ID) {
                         throw ChatTransferException("This is not a TaskGecko chat export file.")
                     }
                     val format = (root["format"] as? JsonPrimitive)?.intOrNull ?: 1

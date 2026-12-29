@@ -2,7 +2,7 @@
 
 **Install:** download `taskgecko-v2.7.0.apk` below and open it (Android 8.0 or newer). The `SHA256SUMS.txt` file lets you check the download.
 
-**Important:** TaskGecko 2.7.0 uses the new `app.taskgecko` package and app name. It installs alongside older builds rather than replacing them, and settings, chats, bookmarks and passwords are not transferred automatically. Export any chats you want to keep before switching, then uninstall the old app.
+**Important:** TaskGecko 2.7.0 uses the new `app.taskgecko` package and app name. It installs alongside an older Browser Agent build rather than replacing it, so data is not transferred automatically. To keep your data, first create a backup in the old app (Settings > Backup), export any chats you want to keep, then install TaskGecko and restore the backup or import the chats. Backups and chat exports made by older Browser Agent versions are accepted. After restoring, you can uninstall the old app.
 
 **What's new**
 - TaskGecko rename: the app name, launcher label, widgets, settings and About pages, extension and bridge identities, export/backup formats, and Android package/application ID now use TaskGecko throughout.

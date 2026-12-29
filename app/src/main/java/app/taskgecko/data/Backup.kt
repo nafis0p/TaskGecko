@@ -196,7 +196,9 @@ object Backup {
         } catch (e: Exception) {
             throw BackupException("This is not a TaskGecko backup file.")
         }
-        if (envelope.app != "taskgecko-backup") throw BackupException("This is not a TaskGecko backup file.")
+        if (envelope.app != "taskgecko-backup" && envelope.app != "browser-agent-backup") {
+            throw BackupException("This is not a TaskGecko backup file.")
+        }
         if (envelope.format > 1) throw BackupException("This backup was made by a newer version of the app. Update the app first.")
 
         val plain = try {
