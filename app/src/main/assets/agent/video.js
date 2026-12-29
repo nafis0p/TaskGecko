@@ -14,7 +14,9 @@ window.__videoInit = function (env) {
   var clean = env.clean;
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function isYouTube() { return /(^|\.)youtube\.com$/.test(location.hostname); }
+  function isYouTube() {
+    return /(^|\.)youtube(?:-nocookie)?\.com$|^youtu\.be$/.test(location.hostname);
+  }
 
   // Videos can live in open or closed shadow trees (for example many custom players), so
   // document.querySelector('video') alone is not enough.
@@ -130,21 +132,39 @@ window.__videoInit = function (env) {
     return null;
   }
 
-  // WebVTT text -> [[seconds, text], ...]
+  // WebVTT or SRT text -> [[seconds, text], ...]. Accepts blank-line separated blocks as well as
+  // tightly packed cues, skips WEBVTT/NOTE/STYLE headers and SRT cue numbers, and strips
+  // inline markup such as <c> or Twitter's <X-word-ms> word tags.
   function parseVtt(text) {
     var out = [];
-    var blocks = text.replace(/\r/g, '').split(/\n\n+/);
-    blocks.forEach(function (b) {
-      var lines = b.split('\n');
-      for (var i = 0; i < lines.length; i++) {
-        var m = /((?:\d+:)?\d+:\d+(?:[.,]\d+)?)\s*-->/.exec(lines[i]);
-        if (m) {
-          var s = lines.slice(i + 1).join(' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-          if (s) out.push([secs(m[1]), decodeEntities(s)]);
-          break;
-        }
+    var lines = String(text || '').replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n');
+    var cur = null;
+    var header = false;
+    function flush() {
+      if (cur && cur.text) out.push([cur.t, decodeEntities(cur.text)]);
+      cur = null;
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) { flush(); header = false; continue; }
+      if (/^(WEBVTT|NOTE|STYLE|REGION)\b/.test(line)) { flush(); header = true; continue; }
+      if (header) continue;
+      var m = /((?:\d+:)?\d+:\d+(?:[.,]\d+)?)\s*-->/.exec(line);
+      if (m) {
+        flush();
+        cur = { t: secs(m[1]), text: '' };
+        continue;
       }
-    });
+      if (cur) {
+        if (/^(align|position|line|size|vertical):/.test(line)) continue;
+        var s = line.replace(/<[^>]+>/g, '').replace(/\{\\[^}]+\}/g, '').replace(/\s+/g, ' ').trim();
+        if (s) cur.text = cur.text ? cur.text + ' ' + s : s;
+      } else if (/^\d+$/.test(line)) {
+        // SRT cue number on its own line.
+        continue;
+      }
+    }
+    flush();
     return out;
   }
 
@@ -163,9 +183,12 @@ window.__videoInit = function (env) {
   }
 
   function decodeEntities(s) {
-    var ta = document.createElement('textarea');
-    ta.innerHTML = s;
-    return ta.value;
+    try {
+      var ta = document.createElement('textarea');
+      ta.innerHTML = s;
+      if (typeof ta.value === 'string') return ta.value;
+    } catch (e) {}
+    return String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
   }
 
   // A request made by the add-on itself, which may reach other sites.
@@ -206,30 +229,46 @@ window.__videoInit = function (env) {
     return out;
   }
 
-  // The best caption track: a written one in the language of the page, then any written one, then
-  // an automatic one in that language, then anything.
-  function pickTrack(tracks, lang) {
-    for (var pass = 0; pass < 4; pass++) {
-      for (var i = 0; i < tracks.length; i++) {
-        var tr = tracks[i];
-        var manual = tr.kind !== 'asr';
-        var same = String(tr.languageCode || '').slice(0, 2).toLowerCase() === lang;
-        if ((pass === 0 && manual && same) || (pass === 1 && manual) || (pass === 2 && same) || pass === 3) return tr;
-      }
+  // Caption tracks ranked: written in the page's language, any written one, automatic in that
+  // language, then anything else. Returning several lets us try the next one if the first fails.
+  function pickTracks(tracks, lang) {
+    var ranked = [];
+    for (var i = 0; i < (tracks || []).length; i++) {
+      var tr = tracks[i];
+      if (!tr || !tr.baseUrl) continue;
+      var manual = tr.kind !== 'asr';
+      var same = String(tr.languageCode || '').slice(0, 2).toLowerCase() === lang;
+      var score = (manual ? 20 : 0) + (same ? 10 : 0) + (tr.kind === 'asr' ? 0 : 1);
+      ranked.push({ score: score, track: tr });
     }
-    return null;
+    ranked.sort(function (a, b) { return b.score - a.score; });
+    return ranked.slice(0, 4).map(function (x) { return x.track; });
+  }
+
+  function pickTrack(tracks, lang) {
+    return pickTracks(tracks, lang)[0] || null;
   }
 
   async function readTrack(track) {
     var base = String(track.baseUrl || '');
     if (!base) return [];
     var plain = base.replace(/&fmt=[^&]*/, '');
-    var jsonUrl = plain + (plain.indexOf('?') >= 0 ? '&' : '?') + 'fmt=json3';
-    var j = await bg({ op: 'fetch', url: jsonUrl, as: 'text', max: 6000000, credentials: 'omit' });
-    var segs = j && j.ok ? parseJson3(j.text) : [];
-    if (segs.length) return segs;
-    var x = await bg({ op: 'fetch', url: plain, as: 'text', max: 6000000, credentials: 'omit' });
-    return x && x.ok ? parseTimedXml(x.text) : [];
+    var sep = plain.indexOf('?') >= 0 ? '&' : '?';
+    var formats = ['fmt=json3', 'fmt=srv3', 'fmt=vtt', ''];
+    for (var i = 0; i < formats.length; i++) {
+      var url = formats[i] ? plain + sep + formats[i] : plain;
+      var r = await bg({ op: 'fetch', url: url, as: 'text', max: 6000000, credentials: 'omit' });
+      if (!r || !r.ok || !r.text) continue;
+      var segs;
+      if (formats[i] === 'fmt=json3') segs = parseJson3(r.text);
+      else if (formats[i] === 'fmt=vtt') segs = parseVtt(r.text);
+      else segs = parseTimedXml(r.text).concat(parseVtt(r.text));
+      if (segs.length) {
+        segs.sort(function (a, b) { return a[0] - b[0]; });
+        return segs;
+      }
+    }
+    return [];
   }
 
   // The answer of the transcript request that the YouTube page itself makes.
@@ -375,8 +414,13 @@ window.__videoInit = function (env) {
         diag.push(cl.name + ' ' + (st.status || '?') + (st.reason ? ' (' + String(st.reason).slice(0, 60) + ')' : '') + ', no captions listed');
         continue;
       }
-      var pick = pickTrack(tracks, lang);
-      var segs = await readTrack(pick);
+      var picks = pickTracks(tracks, lang);
+      var segs = [];
+      var pick = null;
+      for (var t = 0; t < picks.length && !segs.length; t++) {
+        segs = await readTrack(picks[t]);
+        if (segs.length) pick = picks[t];
+      }
       if (segs.length) return done(segs, 'YouTube captions (' + cl.name + ' app route)', pick);
       diag.push(cl.name + ' caption file empty');
     }
@@ -412,8 +456,10 @@ window.__videoInit = function (env) {
     // 4) The caption list of the web player (usually needs a token now).
     try {
       var wtracks = web.captions.playerCaptionsTracklistRenderer.captionTracks || [];
-      var wp = pickTrack(wtracks, lang);
-      if (wp && String(wp.baseUrl).indexOf('exp=xpe') < 0) {
+      var wpicks = pickTracks(wtracks, lang);
+      for (var wi = 0; wi < wpicks.length; wi++) {
+        var wp = wpicks[wi];
+        if (String(wp.baseUrl).indexOf('exp=xpe') >= 0) continue;
         var wsegs = await readTrack(wp);
         if (wsegs.length) return done(wsegs, 'YouTube captions (web)', wp);
       }
@@ -433,39 +479,236 @@ window.__videoInit = function (env) {
     };
   }
 
-  // A normal video element: its caption files, or the cues of its text tracks.
+  function siteOf() {
+    var h = String(location.hostname || '').toLowerCase();
+    if (h === 'facebook.com' || h.endsWith('.facebook.com') || h === 'fb.watch') return 'facebook';
+    if (h === 'twitter.com' || h.endsWith('.twitter.com') || h === 'x.com' || h.endsWith('.x.com')) return 'twitter';
+    return '';
+  }
+
+  function unescapeUrl(raw) {
+    return String(raw || '')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u0025/gi, '%')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .trim();
+  }
+
+  function scriptTexts() {
+    var nodes = document.querySelectorAll ? document.querySelectorAll('script') : [];
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var t = nodes[i].textContent || '';
+      if (t) out.push(t);
+    }
+    return out;
+  }
+
+  function looksCaptionUrl(u) {
+    return /^https?:\/\//i.test(u) &&
+      (/\.(?:vtt|srt)(?:$|[?#])/i.test(u) || /\/subtitles?\//i.test(u));
+  }
+
+  // Facebook embeds caption tracks (video_available_captions_locales / captions_url) in JSON;
+  // Twitter/X points to video.twimg.com/subtitles/.../*.vtt files. Both are also visible in
+  // network requests captured by the background script.
+  function collectSiteCaptionUrls(site, lang) {
+    var out = [];
+    function add(raw, l, auto, priority) {
+      var u = unescapeUrl(raw);
+      if (!looksCaptionUrl(u)) return;
+      for (var i = 0; i < out.length; i++) if (out[i].url === u) return;
+      var same = String(l || '').slice(0, 2).toLowerCase() === lang;
+      out.push({ url: u, lang: l || '', auto: !!auto, priority: priority + (same ? 12 : 0) });
+    }
+    function walk(o) {
+      if (!o || typeof o !== 'object' || depthGuard++ > 40000) return;
+      if (Array.isArray(o)) {
+        for (var a = 0; a < o.length && a < 60; a++) walk(o[a]);
+        return;
+      }
+      var tracks = o.video_available_captions_locales || o.captionTracks || o.captions;
+      if (Array.isArray(tracks)) {
+        for (var i = 0; i < tracks.length && i < 30; i++) {
+          var tr = tracks[i];
+          if (!tr || typeof tr !== 'object') continue;
+          var l = tr.locale || tr.localized_language || tr.language || tr.languageCode || '';
+          var auto = !!tr.localized_creation_method || tr.kind === 'asr' || tr.auto_generated;
+          add(tr.captions_url || tr.url || tr.baseUrl, l, auto, auto ? 2 : 5);
+        }
+      }
+      add(o.captions_url || o.caption_url || o.subtitle_url || o.vtt_url, '', false, 4);
+      for (var k in o) {
+        if (k === 'captions_url' || k === 'caption_url' || k === 'subtitle_url' ||
+            k === 'video_available_captions_locales' || k === 'captionTracks' || k === 'captions') continue;
+        walk(o[k]);
+      }
+    }
+    var depthGuard = 0;
+
+    // Parsed JSON script blobs (Facebook watch/reel pages).
+    var jsonScripts = document.querySelectorAll
+      ? document.querySelectorAll('script[type="application/json"]') : [];
+    for (var j = 0; j < jsonScripts.length; j++) {
+      try {
+        var text = jsonScripts[j].textContent || '';
+        if (text.indexOf('caption') >= 0 || text.indexOf('subtitle') >= 0) walk(JSON.parse(text));
+      } catch (e) {}
+    }
+
+    // Quoted URLs in ordinary scripts (Facebook escapes slashes and ampersands).
+    var texts = scriptTexts();
+    var keyRe = /"(?:captions_url|caption_url|subtitle_url|vtt_url)"\s*:\s*"([^"]+)"/gi;
+    var urlRe = /https?:\/\/[^"'\s<>\\]+?\.(?:vtt|srt)(?:\?[^"'\s<>\\]*)?/gi;
+    for (var s = 0; s < texts.length && out.length < 16; s++) {
+      var norm = texts[s].replace(/\\u0026/gi, '&').replace(/\\u0025/gi, '%').replace(/\\\//g, '/');
+      var m;
+      var guard = 0;
+      while ((m = keyRe.exec(norm)) && guard < 12 && out.length < 16) { guard++; add(m[1], '', false, 4); }
+      keyRe.lastIndex = 0;
+      while ((m = urlRe.exec(norm)) && guard < 24 && out.length < 16) {
+        guard++;
+        add(m[0], '', false, site === 'twitter' ? 6 : 3);
+      }
+      urlRe.lastIndex = 0;
+    }
+    out.sort(function (a, b) { return b.priority - a.priority; });
+    return out;
+  }
+
+  // Twitter/X exposes subtitle tracks in its HLS master playlist plus per-track VTT playlists,
+  // even before the viewer turns on CC.
+  async function hlsCaptionUrls() {
+    var out = [];
+    var masters = [];
+    try {
+      var entries = performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
+      for (var i = 0; i < entries.length && masters.length < 4; i++) {
+        var n = String(entries[i].name || '');
+        if (/\.m3u8(?:$|[?#])/i.test(n) && /twimg\.com/i.test(n) && masters.indexOf(n) < 0) masters.push(n);
+      }
+    } catch (e) {}
+    var texts = scriptTexts();
+    var re = /https?:\/\/video\.twimg\.com\/[^"'\s<>\\]+?\.m3u8(?:\?[^"'\s<>\\]*)?/gi;
+    for (var s = 0; s < texts.length && masters.length < 4; s++) {
+      var norm = texts[s].replace(/\\u0026/gi, '&').replace(/\\\//g, '/');
+      var m;
+      while ((m = re.exec(norm)) && masters.length < 4) {
+        var u = unescapeUrl(m[0]);
+        if (/\/pl\//.test(u) && masters.indexOf(u) < 0) masters.push(u);
+        else if (/\/amplify_video\//.test(u) && masters.indexOf(u) < 0) masters.push(u);
+      }
+    }
+    for (var k = 0; k < masters.length && out.length < 6; k++) {
+      var master = await bg({ op: 'fetch', url: masters[k], as: 'text', max: 400000 });
+      if (!master || !master.ok || !master.text) continue;
+      var lines = master.text.replace(/\r/g, '').split('\n');
+      for (var li = 0; li < lines.length && out.length < 6; li++) {
+        if (!/^#EXT-X-MEDIA:/i.test(lines[li]) || !/TYPE=SUBTITLES/i.test(lines[li])) continue;
+        var um = /URI="([^"]+)"/.exec(lines[li]);
+        var lm = /LANGUAGE="([^"]+)"/.exec(lines[li]);
+        if (!um) continue;
+        try {
+          var trackUrl = new URL(unescapeUrl(um[1]), masters[k]).href;
+          var pl = await bg({ op: 'fetch', url: trackUrl, as: 'text', max: 400000 });
+          if (!pl || !pl.ok || !pl.text) continue;
+          var plLines = pl.text.replace(/\r/g, '').split('\n');
+          for (var p = 0; p < plLines.length && out.length < 6; p++) {
+            var seg = plLines[p].trim();
+            if (!seg || seg.charAt(0) === '#') continue;
+            var vtt = new URL(seg, trackUrl).href;
+            if (looksCaptionUrl(vtt) && out.indexOf(vtt) < 0) {
+              out.push({ url: vtt, lang: lm ? lm[1] : '', auto: /auto-generated/i.test(lines[li]), priority: 8 });
+              break;
+            }
+          }
+        } catch (e) {}
+      }
+    }
+    return out;
+  }
+
+  // A normal video element: caption files (<track>, site JSON, network requests, HLS) or the
+  // cues of its text tracks. Works for Facebook and Twitter/X custom players too.
   async function htmlTranscript(v) {
-    if (!v) return null;
+    var site = siteOf();
+    if (!v && !site) return null;
     var lang = (document.documentElement.lang || navigator.language || 'en').slice(0, 2).toLowerCase();
     var isCap = function (k) { return !k || k === 'subtitles' || k === 'captions'; };
-    var els = Array.prototype.slice.call(v.querySelectorAll('track[src]')).filter(function (t) { return isCap(t.kind); });
-    var best = null;
-    for (var i = 0; i < els.length && !best; i++) {
-      if (String(els[i].srclang || '').slice(0, 2).toLowerCase() === lang) best = els[i];
+    var candidates = [];
+    function addCand(url, l, auto, priority) {
+      var u = unescapeUrl(url);
+      if (!/^(https?:|blob:)/i.test(u)) return;
+      if (!/^blob:/i.test(u) && !looksCaptionUrl(u) && !/\.srt(?:$|[?#])/i.test(u)) return;
+      for (var i = 0; i < candidates.length; i++) if (candidates[i].url === u) return;
+      var same = String(l || '').slice(0, 2).toLowerCase() === lang;
+      candidates.push({ url: u, lang: l || '', auto: !!auto, priority: priority + (same ? 12 : 0) });
     }
-    if (!best) best = els[0] || null;
-    if (best) {
-      var r = await bg({ op: 'fetch', url: best.src, as: 'text', max: 3000000 });
-      if (r && r.ok && r.text) {
-        var segs = parseVtt(r.text);
-        if (segs.length) {
-          return { ok: true, source: 'video captions', title: document.title, lang: best.srclang || '', auto: false, duration: Math.round(v.duration || 0) || 0, segs: segs };
+    var trackNodes = v && v.querySelectorAll && v.querySelectorAll('track[src]').length
+      ? v.querySelectorAll('track[src]')
+      : (document.querySelectorAll ? document.querySelectorAll('track[src]') : []);
+    var els = Array.prototype.slice.call(trackNodes).filter(function (t) { return isCap(t.kind); });
+    for (var i = 0; i < els.length; i++) addCand(els[i].src, els[i].srclang, false, 10);
+
+    if (site) {
+      var siteUrls = collectSiteCaptionUrls(site, lang);
+      for (var c = 0; c < siteUrls.length; c++) {
+        addCand(siteUrls[c].url, siteUrls[c].lang, siteUrls[c].auto, siteUrls[c].priority);
+      }
+      if (site === 'twitter') {
+        var hlsUrls = await hlsCaptionUrls();
+        for (var h = 0; h < hlsUrls.length; h++) {
+          addCand(hlsUrls[h].url, hlsUrls[h].lang, hlsUrls[h].auto, hlsUrls[h].priority);
         }
       }
     }
+    var net = await bg({ op: 'get_captions' });
+    var netUrls = (net && net.urls) || [];
+    for (var n = 0; n < netUrls.length; n++) addCand(netUrls[n], '', false, 7);
+
+    candidates.sort(function (a, b) { return b.priority - a.priority; });
+    var sourceName = site === 'facebook' ? 'Facebook captions'
+      : (site === 'twitter' ? 'X / Twitter captions' : 'video captions');
+    for (var f = 0; f < candidates.length && f < 8; f++) {
+      var cand = candidates[f];
+      var text = '';
+      if (/^blob:/i.test(cand.url)) {
+        try {
+          var br = await fetch(cand.url);
+          if (br.ok) text = await br.text();
+        } catch (e) {}
+      } else {
+        var r = await bg({ op: 'fetch', url: cand.url, as: 'text', max: 3000000 });
+        if (r && r.ok) text = r.text;
+      }
+      if (!text) continue;
+      var segs = parseVtt(text);
+      if (!segs.length) segs = parseJson3(text).concat(parseTimedXml(text));
+      if (segs.length) {
+        segs.sort(function (a, b) { return a[0] - b[0]; });
+        return {
+          ok: true, source: sourceName, title: document.title,
+          lang: cand.lang, auto: cand.auto,
+          duration: v ? (Math.round(v.duration || 0) || 0) : 0,
+          segs: segs,
+        };
+      }
+    }
+
+    if (!v) return null;
     var tts = Array.prototype.slice.call(v.textTracks || []).filter(function (t) { return isCap(t.kind); });
     for (var k = 0; k < tts.length; k++) {
       var tt = tts[k];
       var was = tt.mode;
       if (was === 'disabled') tt.mode = 'hidden';
       // Cues may still be loading from the network; wait for them instead of checking once.
-      if (!tt.cues || !tt.cues.length) await sleep(150);
-      for (var w = 0; w < 10 && (!tt.cues || !tt.cues.length); w++) await sleep(150);
+      for (var w = 0; w < 12 && (!tt.cues || !tt.cues.length); w++) await sleep(150);
       var out = [];
       var cues = tt.cues || [];
-      for (var c = 0; c < cues.length; c++) {
-        var s = String(cues[c].text || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-        if (s) out.push([Math.round(cues[c].startTime), s]);
+      for (var q = 0; q < cues.length; q++) {
+        var s = String(cues[q].text || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        if (s) out.push([Math.round(cues[q].startTime), s]);
       }
       if (was === 'disabled') tt.mode = was;
       if (out.length) {

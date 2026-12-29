@@ -5,8 +5,48 @@
 // Message: { op: 'fetch', url, as: 'text' | 'data', max, method, headers, body, credentials }
 // credentials is include (cookies are sent, the default) or omit.
 
-browser.runtime.onMessage.addListener(function (msg) {
-  if (!msg || msg.op !== 'fetch') return undefined;
+// Subtitle files are often requested only when the player opens captions (Twitter/X, Facebook),
+// and their URLs are hidden inside player JSON. Remember caption requests per tab so the content
+// script can try them when Ask AI reads the video's captions.
+var captionUrls = {};
+
+function isCaptionUrl(url) {
+  var u = String(url || '');
+  return /\.(?:vtt|srt)(?:$|[?#])/i.test(u) || /\/subtitles?\//i.test(u) ||
+    /caption|subtitle/i.test(u) && /\.(?:vtt|srt|json|m3u8)(?:$|[?#])/i.test(u);
+}
+
+if (browser.webRequest && browser.webRequest.onBeforeRequest) {
+  browser.webRequest.onBeforeRequest.addListener(
+    function (d) {
+      if (!d || d.tabId == null || d.tabId < 0 || !isCaptionUrl(d.url)) return;
+      var list = captionUrls[d.tabId] || (captionUrls[d.tabId] = []);
+      if (list.indexOf(d.url) < 0) {
+        list.push(d.url);
+        if (list.length > 30) list.shift();
+      }
+    },
+    { urls: ['<all_urls>'] },
+  );
+}
+
+if (browser.tabs && browser.tabs.onRemoved) {
+  browser.tabs.onRemoved.addListener(function (tabId) { delete captionUrls[tabId]; });
+}
+if (browser.tabs && browser.tabs.onUpdated) {
+  browser.tabs.onUpdated.addListener(function (tabId, change) {
+    if (change && change.url) delete captionUrls[tabId];
+  });
+}
+
+browser.runtime.onMessage.addListener(function (msg, sender) {
+  if (!msg || msg.op !== 'fetch') {
+    if (msg && msg.op === 'get_captions') {
+      var tabId = msg.tabId != null ? msg.tabId : (sender && sender.tab ? sender.tab.id : -1);
+      return Promise.resolve({ ok: true, urls: (captionUrls[tabId] || []).slice() });
+    }
+    return undefined;
+  }
   return load(msg);
 });
 
