@@ -13,6 +13,7 @@
 - Official plugins now cover Back to top, Video speed, Dark pages, Video & audio and Ask AI RAG. All are optional, bundled with the app, work offline, and can be disabled or removed like any other extension. They run in normal tabs only.
 
 **Fixes**
+- Link previews are now live Chrome-style pages: long-pressing a link opens a native bottom sheet with a separate GeckoView/GeckoSession on the shared Firefox engine, with loading/error states, Close, and "Open in tab" choices for a normal tab or an incognito tab. The current page stays unchanged, non-link long presses keep the ordinary menu, and the preview session is closed when the sheet is dismissed.
 - MCP Registry discovery search no longer closes the app on unexpected replies or link/engine errors: results are sanitized and capped, malformed entries are skipped, and any search failure is shown as a message instead of crashing.
 - Official plugins no longer cause the extension on/off switch to flip repeatedly: their private-browsing permission is fixed to off in the manifest, and extension list refreshes no longer revoke private permission and reload bundled add-ons in a loop.
 - Translation now works on phones where Firefox's on-device engine is not supported: an explicit online fallback sends the page's visible text to Google Translate only when you tap Translate, and Show original page restores it.

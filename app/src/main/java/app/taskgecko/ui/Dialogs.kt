@@ -100,7 +100,10 @@ internal fun GlobalDialogs(vm: AgentViewModel, browser: BrowserController, onOpe
     // A page with a login form that has saved logins.
     FillOfferBar(browser)
 
-    // A preview of a long-pressed link or image, or of a web search for selected text.
+    // A live preview of a long-pressed link in its own bottom-sheet GeckoSession.
+    LinkPreviewSheet(browser)
+
+    // A preview of a long-pressed image, or of a web search for selected text.
     PreviewPage(browser)
 }
 

@@ -33,10 +33,12 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.OrientationController
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
 import java.io.InputStream
 import java.net.URLEncoder
 
@@ -84,6 +86,14 @@ data class PreviewRequest(
     val label: String = "",
     val query: String = "",
     val inPrivate: Boolean = false,
+)
+
+/** A live link preview shown in its own GeckoView/GeckoSession inside a bottom sheet. */
+data class LinkPreviewRequest(
+    val id: Long,
+    val url: String,
+    val label: String,
+    val inPrivate: Boolean,
 )
 
 /** An action requested from outside the Compose UI, such as a tap on a home screen widget. */
@@ -249,10 +259,21 @@ class BrowserController(context: Context) {
     var contextMenu by mutableStateOf<ContextInfo?>(null)
         private set
 
-    /** The open preview page (a link, an image or a selected-text web search). */
+    /** The open preview page (an image or a selected-text web search). */
     var preview by mutableStateOf<PreviewRequest?>(null)
         private set
     private var previewSeq = 0L
+
+    /** The open live link preview in its own bottom-sheet GeckoSession. */
+    var linkPreview by mutableStateOf<LinkPreviewRequest?>(null)
+        private set
+    var linkPreviewLoading by mutableStateOf(false)
+        private set
+    var linkPreviewError by mutableStateOf("")
+        private set
+    internal var linkPreviewSession: GeckoSession? = null
+        private set
+    private var linkPreviewSeq = 0L
 
     /** A one-shot action requested from outside the Compose UI (for example a home screen widget tap). */
     private var uiRequestId = 0L
@@ -906,9 +927,117 @@ class BrowserController(context: Context) {
         )
     }
 
-    /** Opens the preview page for a link; the page loads its title, description and image. */
+    /**
+     * Opens the Chrome-like live link preview: a separate GeckoView/GeckoSession in a bottom sheet,
+     * using this browser's GeckoRuntime and the current tab's private-browsing setting, so the
+     * page underneath stays untouched and no tab is added until the user chooses to open one.
+     */
     internal fun previewLink(uri: String, label: String) {
-        showPreview(PreviewKind.LINK, uri, label)
+        val clean = normalize(uri.trim())
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return
+        dismissContextMenu()
+        dismissPreview()
+        dismissLinkPreview()
+        val private = current.isPrivate
+        // Same private-browsing configuration as a real tab (see BrowserTab.newSession()).
+        val session = GeckoSession(
+            GeckoSessionSettings.Builder()
+                .usePrivateMode(private)
+                .suspendMediaWhenInactive(false)
+                .build(),
+        )
+        linkPreviewSession = session
+        linkPreviewLoading = true
+        linkPreviewError = ""
+        session.setProgressDelegate(
+            object : GeckoSession.ProgressDelegate {
+                override fun onPageStart(session: GeckoSession, url: String) {
+                    linkPreviewLoading = true
+                    linkPreviewError = ""
+                }
+
+                override fun onPageStop(session: GeckoSession, success: Boolean) {
+                    linkPreviewLoading = false
+                }
+            },
+        )
+        session.setNavigationDelegate(
+            object : GeckoSession.NavigationDelegate {
+                override fun onLoadRequest(
+                    session: GeckoSession,
+                    request: GeckoSession.NavigationDelegate.LoadRequest,
+                ): GeckoResult<AllowOrDeny>? {
+                    // A preview must not hand links to other apps or load non-web schemes.
+                    val u = request.uri
+                    return if (u.startsWith("http://") || u.startsWith("https://")) null
+                    else GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+
+                override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? =
+                    GeckoResult.fromValue(null)
+
+                override fun onLoadError(
+                    session: GeckoSession,
+                    uri: String?,
+                    error: WebRequestError,
+                ): GeckoResult<String> {
+                    linkPreviewLoading = false
+                    linkPreviewError = when {
+                        error.code == WebRequestError.ERROR_UNKNOWN_HOST &&
+                            hasInternetConnection() -> "Could not find that website. Check the address and try again."
+                        error.code == WebRequestError.ERROR_UNKNOWN_HOST ->
+                            "No internet connection. Check your connection and try again."
+                        else -> "Could not load this page. Try again or open it in a tab."
+                    }
+                    return GeckoResult.fromValue<String>(null)
+                }
+            },
+        )
+        session.setContentDelegate(object : GeckoSession.ContentDelegate {})
+        session.open(runtime)
+        session.loadUri(clean)
+        linkPreview = LinkPreviewRequest(
+            id = ++linkPreviewSeq,
+            url = clean,
+            label = label.trim().take(300).ifBlank { clean },
+            inPrivate = private,
+        )
+    }
+
+    fun reloadLinkPreview() {
+        val s = linkPreviewSession ?: return
+        val url = linkPreview?.url ?: return
+        linkPreviewLoading = true
+        linkPreviewError = ""
+        s.reload()
+    }
+
+    /**
+     * Opens the previewed link with the app's existing tab-creation flows. Incognito uses
+     * newPrivateTab(), which creates a BrowserTab with usePrivateMode(true), not a regular tab.
+     */
+    fun openLinkPreviewInTab(private: Boolean): Boolean {
+        val url = linkPreview?.url ?: return false
+        dismissLinkPreview()
+        val opened = if (private) newPrivateTab(url) else newTab(url, private = false)
+        if (!opened) Toast.makeText(appContext, "Tab limit reached", Toast.LENGTH_SHORT).show()
+        return opened
+    }
+
+    /** Detaches and closes the preview session so dismissed sheets never leak a GeckoSession. */
+    fun dismissLinkPreview() {
+        linkPreview = null
+        linkPreviewLoading = false
+        linkPreviewError = ""
+        linkPreviewSession?.let { s ->
+            runCatching {
+                s.setContentDelegate(null)
+                s.setNavigationDelegate(null)
+                s.setProgressDelegate(null)
+                s.close()
+            }
+        }
+        linkPreviewSession = null
     }
 
     /** Opens the preview page for an image; the image is loaded with the tab session's cookies. */
@@ -1551,6 +1680,7 @@ class BrowserController(context: Context) {
     fun destroy() {
         sleepHandler.removeCallbacks(sleepCheck)
         clearCover()
+        dismissLinkPreview()
         persistTabs()
         for (t in allTabs()) t.destroy()
         if (privateTabsOpen) {
