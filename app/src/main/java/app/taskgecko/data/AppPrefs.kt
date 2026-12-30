@@ -21,12 +21,20 @@ data class CustomEngine(val name: String, val template: String, val suggest: Str
  * pw_autofill, cookie_mode, https_mode, gpc, resist_fp, text_size, clear_on_exit).
  */
 class AppPrefs(context: Context) {
-    private val sp = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val sp = appContext.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
     private val engineSer = ListSerializer(CustomEngine.serializer())
 
     /** Set by the activity: tells the browser engine that one of its settings changed. */
     var onRuntimeChanged: (() -> Unit)? = null
+
+    /** Set by the activity: applies a change of the global script setting to open tabs. */
+    var onScriptsEnabledChanged: (() -> Unit)? = null
+
+    init {
+        DebugLog.init(appContext)
+    }
 
     /** Set by the activity: removes the cookies, site data and caches of every site. */
     var onClearData: (((Boolean) -> Unit) -> Unit)? = null
@@ -34,10 +42,11 @@ class AppPrefs(context: Context) {
     /** Set by the activity: makes Firefox forget the remembered answers for a site. */
     var onForgetPermissions: ((String) -> Unit)? = null
 
-    // No longer used by the screens (the navigation bar is always at the top), kept so that
-    // older saved settings still load.
+    /** True: the browser's navigation bar is at the top (the default). False: at the bottom. */
     var navBarTop by mutableStateOf(sp.getBoolean("nav_top", true))
         private set
+
+    // Older preference kept so saved settings still load; the navigation bar setting above is used.
 
     var addressBarBottom by mutableStateOf(sp.getBoolean("addr_bottom", false))
         private set
@@ -241,6 +250,14 @@ class AppPrefs(context: Context) {
 
     /** Size of the text of web pages in percent (100 is normal). */
     var textSize by mutableStateOf(sp.getInt("text_size", 100))
+        private set
+
+    /** True: sites may run JavaScript unless the site is blocked from the shield menu. */
+    var scriptsEnabled by mutableStateOf(sp.getBoolean("scripts_enabled", true))
+        private set
+
+    /** True: record diagnostics for the user to share. Off by default. */
+    var debugLog by mutableStateOf(sp.getBoolean("debug_log", false))
         private set
 
     // ---------------------------------------------------------------- passwords
@@ -450,6 +467,18 @@ class AppPrefs(context: Context) {
         textSize = percent.coerceIn(50, 200)
         sp.edit().putInt("text_size", textSize).apply()
         onRuntimeChanged?.invoke()
+    }
+
+    fun chooseScriptsEnabled(on: Boolean) {
+        scriptsEnabled = on
+        sp.edit().putBoolean("scripts_enabled", on).apply()
+        onScriptsEnabledChanged?.invoke()
+    }
+
+    fun chooseDebugLog(on: Boolean) {
+        debugLog = on
+        sp.edit().putBoolean("debug_log", on).apply()
+        DebugLog.setEnabled(appContext, on)
     }
 
     fun chooseOfferToSave(on: Boolean) {

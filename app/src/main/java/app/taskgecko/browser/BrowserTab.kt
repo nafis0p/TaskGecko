@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.taskgecko.agent.VideoHub
+import app.taskgecko.data.DebugLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -441,10 +442,12 @@ class BrowserTab internal constructor(
                 // The process of the page crashed, or Android ended it to free memory: without a
                 // new session the page stays frozen for good.
                 override fun onCrash(session: GeckoSession) {
+                    DebugLog.w("BrowserTab", "Page process crashed")
                     owner.reviveTab(this@BrowserTab)
                 }
 
                 override fun onKill(session: GeckoSession) {
+                    DebugLog.w("BrowserTab", "Page process was killed")
                     owner.reviveTab(this@BrowserTab)
                 }
 
@@ -476,6 +479,8 @@ class BrowserTab internal constructor(
         s.setProgressDelegate(
             object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
+                    syncScriptMode(url)
+                    DebugLog.i("BrowserTab", "Page started " + DebugLog.safeUrl(url))
                     loading = true
                     isLoading = true
                     progress = 0
@@ -508,6 +513,10 @@ class BrowserTab internal constructor(
                 }
 
                 override fun onPageStop(session: GeckoSession, success: Boolean) {
+                    DebugLog.i(
+                        "BrowserTab",
+                        "Page stopped ok=" + success + " " + DebugLog.safeUrl(this@BrowserTab.url),
+                    )
                     loading = false
                     isLoading = false
                     progress = 100
@@ -532,6 +541,7 @@ class BrowserTab internal constructor(
                     session: GeckoSession,
                     request: GeckoSession.NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny>? {
+                    syncScriptMode(request.uri)
                     val handled = AppLinkHub.intercept(
                         this@BrowserTab,
                         request.uri,
@@ -557,6 +567,7 @@ class BrowserTab internal constructor(
                     hasUserGesture: Boolean,
                 ) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
+                        if (syncScriptMode(url)) reloadForScriptChange()
                         this@BrowserTab.url = url
                         owner.tabsChanged()
                     }
@@ -586,6 +597,10 @@ class BrowserTab internal constructor(
                             if (owner.hasInternetConnection()) "site" else "network"
                         else -> "network"
                     }
+                    DebugLog.w(
+                        "BrowserTab",
+                        "Load error " + error.code + " (" + kind + ") " + DebugLog.safeUrl(uri ?: this@BrowserTab.url),
+                    )
                     pageError = PageError(kind, uri ?: this@BrowserTab.url)
                     if (owner.current === this@BrowserTab) owner.onPageStopped()
                     return GeckoResult.fromValue<String>(null)
@@ -1170,13 +1185,44 @@ class BrowserTab internal constructor(
     internal fun onExtensionReady() {
         val u = pendingUrl
         pendingUrl = null
-        if (u != null) session.loadUri(u)
+        if (u != null) {
+            syncScriptMode(u)
+            session.loadUri(u)
+        }
+    }
+
+    /** Applies this site's script choice to the Firefox session. True when the setting changed. */
+    private fun syncScriptMode(target: String): Boolean {
+        val allowed = owner.scriptsAllowedFor(target)
+        val settings = session.settings
+        if (settings.allowJavascript == allowed) return false
+        settings.allowJavascript = allowed
+        return true
+    }
+
+    private fun reloadForScriptChange() {
+        if (!opened || isHome) return
+        pageError = null
+        navigationSeq++
+        handler.post {
+            if (opened && !isHome) session.reload()
+        }
+    }
+
+    /** Called when the global script setting or this site's choice changes. */
+    internal fun refreshScriptPolicy() {
+        // A sleeping tab builds a fresh session and applies the choice when it wakes up.
+        if (!opened || isHome) return
+        val target = url
+        if (target.isBlank() || target == "about:blank") return
+        if (syncScriptMode(target)) reloadForScriptChange()
     }
 
     /** Main thread only. The address must already be normalized. */
     fun load(target: String) {
         isHome = false
         isPdf = false
+        syncScriptMode(target)
         navigationSeq++
         pdfCheckSeq++
         pageError = null

@@ -5,9 +5,9 @@ import androidx.compose.runtime.mutableStateMapOf
 
 /**
  * Choices that apply to one site only (not to the whole browser): whether its app redirects are
- * stopped or asked first, its cookie handling and whether its data is forgotten when the site is
- * closed. A site with no value follows the global settings. Every change is kept on the phone
- * and is observable by Compose.
+ * stopped or asked first, whether scripts may run, its cookie handling and whether its data is
+ * forgotten when the site is closed. A site with no value follows the global settings. Every
+ * change is kept on the phone and is observable by Compose.
  */
 class SiteSettings(context: Context) {
     private val sp = context.getSharedPreferences("site_settings", Context.MODE_PRIVATE)
@@ -45,6 +45,19 @@ class SiteSettings(context: Context) {
         if (mode == "all" || mode == "third" || mode == "allow") return mode
         if (map["cookies|" + site] == "block") return "all"
         return ""
+    }
+
+    /** "", "allow" or "block"; empty means follow the browser's global script setting. */
+    fun scriptMode(site: String): String {
+        val mode = map["script|" + site]
+        return if (mode == "allow" || mode == "block") mode else ""
+    }
+
+    fun chooseScriptMode(site: String, mode: String) {
+        put("script|" + site, when (mode) {
+            "allow", "block" -> mode
+            else -> null
+        })
     }
 
     fun chooseCookieMode(site: String, mode: String) {

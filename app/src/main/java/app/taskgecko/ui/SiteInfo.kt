@@ -53,7 +53,7 @@ internal fun PermissionRow(
 /**
  * What the shield in the address bar opens: whether the connection is encrypted, and site-specific
  * settings, each on its own page: permissions (location, camera, microphone, notifications),
- * cookies and site data, and app redirects.
+ * script control, cookies and site data, and app redirects.
  */
 @Composable
 internal fun SiteInfoDialog(browser: BrowserController) {
@@ -70,6 +70,7 @@ internal fun SiteInfoDialog(browser: BrowserController) {
     val cookieMode = settings.cookieMode(site)
     val forgetOnClose = settings.forgetOnClose(site)
     val redirect = settings.appRedirect(site)
+    val scriptMode = settings.scriptMode(site)
 
     fun close() {
         SiteInfoState.open = false
@@ -116,6 +117,7 @@ internal fun SiteInfoDialog(browser: BrowserController) {
 
     val title = when (page) {
         "permissions" -> "Site permissions"
+        "scripts" -> "Script control"
         "cookies" -> "Cookies and site data"
         "redirects" -> "App redirects"
         else -> site.ifBlank { "This page" }
@@ -184,6 +186,7 @@ internal fun SiteInfoDialog(browser: BrowserController) {
                             Text("Reset all permissions")
                         }
                     }
+                    "scripts" -> ScriptsPage(site, scriptMode, settings, browser)
                     "cookies" -> {
                         Text(
                             "Choose how cookies and site data are handled for " + site + ". These choices apply only to this site.",
@@ -239,7 +242,16 @@ internal fun SiteInfoDialog(browser: BrowserController) {
                         )
                     }
                     "redirects" -> RedirectsPage(site, redirect, settings)
-                    else -> RootPage(tab.isPrivate, url, site, blocked, cookieMode, forgetOnClose, redirect) { page = it }
+                    else -> RootPage(
+                        tab.isPrivate,
+                        url,
+                        site,
+                        blocked,
+                        cookieMode,
+                        forgetOnClose,
+                        redirect,
+                        scriptMode,
+                    ) { page = it }
                 }
             }
         },
@@ -285,6 +297,7 @@ private fun RootPage(
     cookieMode: String,
     forgetOnClose: Boolean,
     redirect: String,
+    scriptMode: String,
     onOpen: (String) -> Unit,
 ) {
     Text(
@@ -310,6 +323,16 @@ private fun RootPage(
             title = "Site permissions",
             summary = "Location, camera, microphone and notifications",
         ) { onOpen("permissions") }
+        InfoRow(
+            icon = "sheild",
+            fallback = "\ud83d\udee1",
+            title = "Script control",
+            summary = when (scriptMode) {
+                "allow" -> "Scripts allowed on this site"
+                "block" -> "Scripts blocked on this site"
+                else -> "Uses the browser setting"
+            },
+        ) { onOpen("scripts") }
         InfoRow(
             icon = "save",
             fallback = "\ud83c\udf6a",
@@ -393,6 +416,59 @@ private fun CookieModeRow(
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(description, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScriptsPage(
+    site: String,
+    mode: String,
+    settings: SiteSettings,
+    browser: BrowserController,
+) {
+    val cs = MaterialTheme.colorScheme
+    val options = listOf(
+        Triple("", "Use the browser setting", "Follows Settings > Privacy & security > Script control."),
+        Triple("allow", "Allow scripts", "This site can run JavaScript and interactive pages work normally."),
+        Triple(
+            "block",
+            "Block scripts",
+            "JavaScript is turned off on this site. Pages may load without interactive features.",
+        ),
+    )
+    Text(
+        "Control whether " + site + " can run JavaScript. This choice applies only to this site.",
+        style = MaterialTheme.typography.bodySmall,
+        color = cs.onSurfaceVariant,
+    )
+    for ((value, label, desc) in options) {
+        val selected = mode == value
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (selected) cs.secondaryContainer else cs.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth().clickable {
+                settings.chooseScriptMode(site, value)
+                browser.refreshScriptPolicies()
+            },
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = selected,
+                    onClick = {
+                        settings.chooseScriptMode(site, value)
+                        browser.refreshScriptPolicies()
+                    },
+                )
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.titleSmall)
+                    Text(desc, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
             }
         }
     }

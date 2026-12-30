@@ -1,6 +1,8 @@
 package app.taskgecko.ui
 
+import android.content.Intent
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.taskgecko.data.AppPrefs
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.ReleaseInfo
 import app.taskgecko.data.UpdateLookup
 import app.taskgecko.data.Updates
@@ -107,7 +111,7 @@ private val FAQ = listOf(
 )
 
 @Composable
-internal fun AboutSettings(openUrl: (String) -> Unit) {
+internal fun AboutSettings(openUrl: (String) -> Unit, prefs: AppPrefs) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val (versionName, versionCode) = remember { Updates.appVersion(ctx) }
@@ -168,6 +172,54 @@ internal fun AboutSettings(openUrl: (String) -> Unit) {
                 "The browser is free and open source. The AI is optional and only works with the provider " +
                     "and API key you choose.",
             )
+        }
+
+        SettingsSection(
+            "Debug log",
+            "Record app diagnostics only when you need to share them. Off by default.",
+            "info",
+            "\u2139\ufe0f",
+        ) {
+            SettingsSwitchRow(
+                title = "Debug log",
+                subtitle = "Records page loads, errors, extension status, downloads and AI requests. " +
+                    "Page addresses are shortened to remove queries. Passwords and API keys are never logged.",
+                checked = prefs.debugLog,
+                onChange = { prefs.chooseDebugLog(it) },
+                icon = "info",
+                fallback = "\u2139\ufe0f",
+            )
+            SettingsDivider()
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        if (!DebugLog.hasEntries()) {
+                            Toast.makeText(
+                                ctx,
+                                "Turn on Debug log, reproduce the problem, then share it.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "TaskGecko debug log")
+                                putExtra(Intent.EXTRA_TEXT, DebugLog.exportText(ctx))
+                            }
+                            try {
+                                ctx.startActivity(Intent.createChooser(send, "Share debug log"))
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "Could not share the debug log", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppIcon("share", size = 18.dp, fallback = "\u2197")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share debug log")
+                }
+                SettingsHint("Turn on Debug log, reproduce the problem, then tap Share debug log.")
+            }
         }
 
         SettingsSection(

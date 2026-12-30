@@ -7,7 +7,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -19,6 +18,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.SavedGroup
 import app.taskgecko.data.SavedTab
 import app.taskgecko.data.SavedTabs
@@ -168,8 +168,34 @@ class BrowserController(context: Context) {
     /** Add-ons (extensions) such as an ad blocker. */
     val extensions = Extensions(runtime, appContext)
 
-    /** Choices that apply to one site only (app redirects, blocking cookies). */
+    /** Choices that apply to one site only (app redirects, script control, blocking cookies). */
     val siteSettings = SiteSettings(appContext)
+
+    /** Reads selected page text aloud with Android's text-to-speech engine. */
+    val readAloud = ReadAloud(appContext)
+
+    fun stopReadingAloud() {
+        readAloud.stop()
+    }
+
+    /** The global "Allow scripts" setting. Set by MainActivity. */
+    var scriptsEnabled: () -> Boolean = { true }
+
+    /** True when the site of this address may run JavaScript, after its own override. */
+    fun scriptsAllowedFor(url: String): Boolean {
+        val site = SitePermissions.siteOf(url)
+        val mode = if (site.isBlank()) "" else siteSettings.scriptMode(site)
+        return when (mode) {
+            "allow" -> true
+            "block" -> false
+            else -> scriptsEnabled()
+        }
+    }
+
+    /** Applies script choices changed in Settings or the shield menu to open tabs. */
+    fun refreshScriptPolicies() {
+        for (t in allTabs()) t.refreshScriptPolicy()
+    }
 
     /** Called when the page asks to lock the screen orientation (or unlock it). Set by MainActivity. */
     var onOrientationLock: ((Int) -> Unit)? = null
@@ -397,6 +423,7 @@ class BrowserController(context: Context) {
         }
 
     init {
+        DebugLog.i(TAG, "Browser started")
         // The password manager needs the settings and the encrypted store before any page reports a
         // login form (a page can load before the first screen is composed).
         LoginHub.attach(appContext)
@@ -477,11 +504,14 @@ class BrowserController(context: Context) {
                         for (t in allTabs()) {
                             if (t.isOpened()) t.installBridge(ext)
                         }
+                        DebugLog.i(TAG, "Bridge extension ready")
+                    } else {
+                        DebugLog.w(TAG, "Bridge extension was not installed")
                     }
                     markReady()
                 },
                 { err ->
-                    Log.e(TAG, "bridge extension failed to install", err)
+                    DebugLog.e(TAG, "Bridge extension failed to install", err)
                     markReady()
                 },
             )
@@ -719,17 +749,17 @@ class BrowserController(context: Context) {
                             thumbs[tab.id] = small.asImageBitmap()
                         }
                     } catch (e: Throwable) {
-                        Log.w(TAG, "thumbnail failed", e)
+                        DebugLog.w(TAG, "thumbnail failed", e)
                     }
                     finish()
                 },
                 { err ->
-                    Log.w(TAG, "thumbnail capture failed", err)
+                    DebugLog.w(TAG, "thumbnail capture failed", err)
                     finish()
                 },
             )
         } catch (e: Throwable) {
-            Log.w(TAG, "thumbnail capture failed", e)
+            DebugLog.w(TAG, "thumbnail capture failed", e)
             finish()
         }
     }
@@ -920,13 +950,14 @@ class BrowserController(context: Context) {
 
     // ---------------------------------------------------------------- selection actions and previews
 
-    /** A text selection toolbar for a new session, with Search web and Ask AI on selected text. */
+    /** A text selection toolbar for a new session, with Search web, Ask AI and Read aloud. */
     internal fun newSelectionDelegate(): GeckoSession.SelectionActionDelegate? {
         val activity = hostActivity ?: return null
         return AgentSelectionActionDelegate(
             activity,
             onSearch = { previewSearch(it) },
             onAskAi = { requestUiAction(BrowserUiAction.OPEN_AI, it) },
+            onReadAloud = { readAloud.speak(it) },
         )
     }
 
@@ -965,6 +996,7 @@ class BrowserController(context: Context) {
             GeckoSessionSettings.Builder()
                 .usePrivateMode(private)
                 .suspendMediaWhenInactive(false)
+                .allowJavascript(scriptsAllowedFor(clean))
                 .build(),
         )
         linkPreviewSession = session
@@ -1708,6 +1740,7 @@ class BrowserController(context: Context) {
 
     fun destroy() {
         sleepHandler.removeCallbacks(sleepCheck)
+        readAloud.release()
         clearCover()
         dismissLinkPreview()
         persistTabs()

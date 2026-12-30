@@ -1162,18 +1162,39 @@ internal fun TabSettings(prefs: AppPrefs) {
 
         SettingsSection(
             "Toolbar",
-            "Choose what appears around the address bar.",
+            "Choose where the navigation bar sits and what appears around the address bar.",
             "setting",
             "\u2699",
         ) {
-            SettingsSwitchRow(
-                title = "Show the tab strip",
-                subtitle = "A row of open tabs above the address bar, like a desktop browser.",
-                checked = prefs.showTabStrip,
-                onChange = { prefs.chooseShowTabStrip(it) },
-                icon = "tabs",
-                fallback = "\u25a6",
-            )
+            Column {
+                SettingsHint("Navigation bar position")
+                SettingsChoiceRow(
+                    title = "Top",
+                    subtitle = "Keep the address bar and controls at the top of the screen (default).",
+                    selected = prefs.navBarTop,
+                    onClick = { prefs.chooseNavTop(true) },
+                    icon = "chevron-up",
+                    fallback = "\u2303",
+                )
+                SettingsDivider()
+                SettingsChoiceRow(
+                    title = "Bottom",
+                    subtitle = "Move the address bar and controls to the bottom, easier to reach with one thumb.",
+                    selected = !prefs.navBarTop,
+                    onClick = { prefs.chooseNavTop(false) },
+                    icon = "chevron-down",
+                    fallback = "\u2304",
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Show the tab strip",
+                    subtitle = "A row of open tabs above the address bar, like a desktop browser.",
+                    checked = prefs.showTabStrip,
+                    onChange = { prefs.chooseShowTabStrip(it) },
+                    icon = "tabs",
+                    fallback = "\u25a6",
+                )
+            }
         }
 
         SettingsSection(
@@ -1412,7 +1433,7 @@ private val AI_LINK_CHOICES = listOf(
     "private" to "Open in a private tab",
 )
 
-/** Default browser, cookies, secure connections, fingerprinting, opening other apps, private tabs, and clearing data. */
+/** Default browser, cookies, script control, secure connections, fingerprinting, opening other apps, private tabs, and clearing data. */
 @Composable
 internal fun BrowserPrivacySettings(vm: AgentViewModel, prefs: AppPrefs) {
     val ctx = LocalContext.current
@@ -1517,6 +1538,22 @@ internal fun BrowserPrivacySettings(vm: AgentViewModel, prefs: AppPrefs) {
                     Text("Clear cookies, site data and cache now")
                 }
             }
+        }
+
+        SettingsSection(
+            "Script control",
+            "Choose whether sites can run JavaScript. You can also change this for one site from the shield in the address bar.",
+            "sheild",
+            "\ud83d\udee1",
+        ) {
+            SettingsSwitchRow(
+                title = "Allow scripts",
+                subtitle = "Let websites run JavaScript. Most interactive pages need it. When off, scripts are blocked on every site unless you allow that site from its shield menu.",
+                checked = prefs.scriptsEnabled,
+                onChange = { prefs.chooseScriptsEnabled(it) },
+                icon = "sheild",
+                fallback = "\ud83d\udee1",
+            )
         }
 
         SettingsSection(

@@ -353,7 +353,89 @@ private fun SubBar(title: String, info: String? = null, onBack: () -> Unit) {
     }
 }
 
+/** A slim bar shown while selected text is being read aloud, with a Stop button. */
+@Composable
+private fun ReadAloudBar(browser: BrowserController) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.secondaryContainer,
+        tonalElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppIcon("volume", size = 20.dp, tint = cs.onSecondaryContainer, fallback = "\ud83d\udd0a")
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Reading aloud",
+                Modifier.weight(1f),
+                color = cs.onSecondaryContainer,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(onClick = { browser.stopReadingAloud() }) {
+                AppIcon("close", size = 18.dp, fallback = "\u2715")
+                Spacer(Modifier.width(4.dp))
+                Text("Stop")
+            }
+        }
+    }
+}
+
 // ==================================================================== browser page
+
+/**
+ * Swiping left or right on the navigation bar goes to the next or previous tab. The gesture takes
+ * the pointer even when the touch starts on the address bar (its text field would otherwise
+ * swallow it) and only claims it when the movement is clearly horizontal, so taps and vertical
+ * drags still belong to the bar's own controls. The distance is in dp, so it feels the same on
+ * every screen.
+ */
+private fun Modifier.swipeTabsToSwitch(browser: BrowserController): Modifier =
+    pointerInput(browser) {
+        val threshold = 64.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val slop = viewConfiguration.touchSlop
+            val startX = down.position.x
+            var lastX = startX
+            var drag = 0f
+            var claimed = false
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                    if (claimed) change.consume()
+                    break
+                }
+                val x = change.position.x
+                if (!claimed) {
+                    val dx = x - startX
+                    val dy = change.position.y - down.position.y
+                    if (abs(dx) > slop && abs(dx) > abs(dy)) {
+                        claimed = true
+                        drag = dx
+                        change.consume()
+                    } else if (abs(dy) > slop) {
+                        break
+                    }
+                } else {
+                    drag += x - lastX
+                    change.consume()
+                }
+                lastX = x
+            }
+            if (claimed) {
+                val i = browser.currentIndex
+                if (drag < -threshold && i < browser.tabs.lastIndex) {
+                    browser.selectTab(i + 1)
+                } else if (drag > threshold && i > 0) {
+                    browser.selectTab(i - 1)
+                }
+            }
+        }
+    }
 
 @Composable
 private fun BrowserPage(
@@ -422,6 +504,8 @@ private fun BrowserPage(
             browser.pageError == null)
     val blockShots = privateTab && vm.prefs.blockPrivateScreenshots
     val showTabStrip = vm.prefs.showTabStrip
+    // The navigation bar can sit at the top (default) or at the bottom of the screen.
+    val barAtBottom = !vm.prefs.navBarTop
     // Swiping left or right on the toolbar switches to the next or previous tab.
     val swipeTabs = vm.prefs.swipeTabs && !address.editing
 
@@ -456,7 +540,7 @@ private fun BrowserPage(
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (!hideBar) {
+        if (!hideBar && !barAtBottom) {
             // The only bar: address bar, AI, tabs, menu. A private tab has a dark bar.
             val barScheme = if (privateTab) darkColorScheme(primary = Color(0xFFB39DFF)) else cs
             MaterialTheme(colorScheme = barScheme) {
@@ -466,60 +550,7 @@ private fun BrowserPage(
                     if (showTabStrip) {
                         TabStrip(browser)
                     }
-                    Column(
-                        if (swipeTabs) {
-                            // The gesture takes the pointer even when the touch starts on the
-                            // address bar (its text field would otherwise swallow it) and only
-                            // claims it when the movement is clearly horizontal, so taps and
-                            // vertical drags still belong to the bar's own controls. The distance
-                            // is in dp, so it feels the same on every screen.
-                            Modifier.pointerInput(Unit) {
-                                val threshold = 64.dp.toPx()
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    val slop = viewConfiguration.touchSlop
-                                    val startX = down.position.x
-                                    var lastX = startX
-                                    var drag = 0f
-                                    var claimed = false
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            if (claimed) change.consume()
-                                            break
-                                        }
-                                        val x = change.position.x
-                                        if (!claimed) {
-                                            val dx = x - startX
-                                            val dy = change.position.y - down.position.y
-                                            if (abs(dx) > slop && abs(dx) > abs(dy)) {
-                                                claimed = true
-                                                drag = dx
-                                                change.consume()
-                                            } else if (abs(dy) > slop) {
-                                                break
-                                            }
-                                        } else {
-                                            drag += x - lastX
-                                            change.consume()
-                                        }
-                                        lastX = x
-                                    }
-                                    if (claimed) {
-                                        val i = browser.currentIndex
-                                        if (drag < -threshold && i < browser.tabs.lastIndex) {
-                                            browser.selectTab(i + 1)
-                                        } else if (drag > threshold && i > 0) {
-                                            browser.selectTab(i - 1)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ) {
+                    Column(if (swipeTabs) Modifier.swipeTabsToSwitch(browser) else Modifier) {
                         TopBar(vm, browser, aiOpen && aiAvailable, onToggleAi, go, onMenu, address)
                         ProgressLine(browser)
                     }
@@ -558,6 +589,7 @@ private fun BrowserPage(
                 }
             }
 
+            if (browser.readAloud.speaking) ReadAloudBar(browser)
             if (browser.findOpen) FindBar(browser)
         }
 
@@ -620,9 +652,12 @@ private fun BrowserPage(
                     Surface(
                         Modifier
                             .fillMaxWidth()
-                            .align(Alignment.TopStart)
+                            .align(if (barAtBottom) Alignment.BottomStart else Alignment.TopStart)
                             .padding(horizontal = 12.dp)
-                            .padding(top = 4.dp)
+                            .padding(
+                                top = if (barAtBottom) 0.dp else 4.dp,
+                                bottom = if (barAtBottom) 4.dp else 0.dp,
+                            )
                             .zIndex(3f),
                         shape = RoundedCornerShape(22.dp),
                         tonalElevation = 6.dp,
@@ -766,6 +801,23 @@ private fun BrowserPage(
                         initialInput = aiDraft,
                         onInitialInputConsumed = onAiDraftConsumed,
                     )
+                }
+            }
+        }
+
+        if (!hideBar && barAtBottom) {
+            // The navigation bar at the bottom mirrors the top bar: the same controls, tab strip
+            // and swipe gesture.
+            val barScheme = if (privateTab) darkColorScheme(primary = Color(0xFFB39DFF)) else cs
+            MaterialTheme(colorScheme = barScheme) {
+                Column {
+                    if (showTabStrip) {
+                        TabStrip(browser)
+                    }
+                    Column(if (swipeTabs) Modifier.swipeTabsToSwitch(browser) else Modifier) {
+                        ProgressLine(browser)
+                        TopBar(vm, browser, aiOpen && aiAvailable, onToggleAi, go, onMenu, address)
+                    }
                 }
             }
         }

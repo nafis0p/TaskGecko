@@ -487,8 +487,8 @@ private fun TabStripItem(
 }
 
 /**
- * The one bar of the browser, at the top: home, address bar, AI button (or the chosen action),
- * tabs, menu. While the address bar is edited it takes the whole width: a back arrow appears and
+ * The one bar of the browser, at the top or bottom: home, address bar, AI button (or the chosen
+ * action), tabs, menu. While the address bar is edited it takes the whole width: a back arrow appears and
  * the other buttons are hidden. The menu opens the side panel (which also has back, forward and
  * reload).
  */

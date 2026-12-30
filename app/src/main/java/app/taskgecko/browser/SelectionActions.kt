@@ -7,16 +7,19 @@ import org.mozilla.geckoview.GeckoSession
 
 internal const val ACTION_SEARCH_WEB = "app.taskgecko.action.SEARCH_WEB"
 internal const val ACTION_ASK_AI = "app.taskgecko.action.ASK_AI"
+internal const val ACTION_READ_ALOUD = "app.taskgecko.action.READ_ALOUD"
 
 /**
  * The browser's text selection toolbar: the usual cut/copy/paste/select-all actions plus
- * "Search web" and "Ask AI" while text is selected on a page. Password selections get none of the
- * extra actions, so a password is never offered to a search engine or the AI.
+ * "Search web", "Ask AI" and "Read aloud" while text is selected on a page. Password selections
+ * get none of the extra actions, so a password is never offered to a search engine, the AI or the
+ * speech engine.
  */
 internal class AgentSelectionActionDelegate(
     activity: Activity,
     private val onSearch: (String) -> Unit,
     private val onAskAi: (String) -> Unit,
+    private val onReadAloud: (String) -> Unit,
 ) : BasicSelectionActionDelegate(activity) {
     private fun selectedText(): String? {
         val sel = getSelection() ?: return null
@@ -26,10 +29,10 @@ internal class AgentSelectionActionDelegate(
     }
 
     override fun getAllActions(): Array<String> =
-        arrayOf(ACTION_SEARCH_WEB, ACTION_ASK_AI) + super.getAllActions()
+        arrayOf(ACTION_SEARCH_WEB, ACTION_ASK_AI, ACTION_READ_ALOUD) + super.getAllActions()
 
     override fun isActionAvailable(id: String): Boolean = when (id) {
-        ACTION_SEARCH_WEB, ACTION_ASK_AI -> selectedText() != null
+        ACTION_SEARCH_WEB, ACTION_ASK_AI, ACTION_READ_ALOUD -> selectedText() != null
         else -> super.isActionAvailable(id)
     }
 
@@ -40,14 +43,19 @@ internal class AgentSelectionActionDelegate(
         when (id) {
             ACTION_SEARCH_WEB -> item.setTitle("Search web")
             ACTION_ASK_AI -> item.setTitle("Ask AI")
+            ACTION_READ_ALOUD -> item.setTitle("Read aloud")
             else -> super.prepareAction(id, item)
         }
     }
 
     override fun performAction(id: String, item: MenuItem): Boolean {
-        if (id == ACTION_SEARCH_WEB || id == ACTION_ASK_AI) {
+        if (id == ACTION_SEARCH_WEB || id == ACTION_ASK_AI || id == ACTION_READ_ALOUD) {
             val text = selectedText() ?: return false
-            if (id == ACTION_SEARCH_WEB) onSearch(text) else onAskAi(text)
+            when (id) {
+                ACTION_SEARCH_WEB -> onSearch(text)
+                ACTION_ASK_AI -> onAskAi(text)
+                ACTION_READ_ALOUD -> onReadAloud(text)
+            }
             clearSelection()
             return true
         }

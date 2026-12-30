@@ -42,6 +42,7 @@ import app.taskgecko.browser.UpdateNotification
 import app.taskgecko.browser.cachePdfForBrowser
 import app.taskgecko.browser.isPdfUri
 import app.taskgecko.data.ACCENTS
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.ReleaseInfo
 import app.taskgecko.data.Updates
 import app.taskgecko.ui.AppRoot
@@ -328,6 +329,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DebugLog.init(applicationContext)
+        DebugLog.configure(
+            applicationContext,
+            getSharedPreferences("app_prefs", MODE_PRIVATE).getBoolean("debug_log", false),
+        )
+        DebugLog.i("App", "onCreate")
         browser = BrowserController(this)
         browser.onEnterPictureInPicture = { width, height -> enterPip(width, height) }
         // While private tabs are open, an ongoing "Incognito is open" notification stays up; tapping it
@@ -343,6 +350,8 @@ class MainActivity : ComponentActivity() {
         browser.onOrientationUnlock = { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         vm.attach(browser)
         browser.aiPrivateAllowed = { vm.prefs.aiInPrivate }
+        browser.scriptsEnabled = { vm.prefs.scriptsEnabled }
+        vm.prefs.onScriptsEnabledChanged = { browser.refreshScriptPolicies() }
         browser.askAiAllowed = { tab ->
             vm.prefs.agentEnabled && (!tab.isPrivate || vm.prefs.aiInPrivate)
         }
@@ -551,6 +560,8 @@ class MainActivity : ComponentActivity() {
         // Sending the app away locks private tabs again. The phone's own screen-lock confirmation is
         // a separate activity we opened, so returning from it does not count as leaving the app.
         if (!privateCredentialInFlight) privateLockEpoch++
+        // Read aloud is for the page on screen; stop it when leaving the app.
+        if (::browser.isInitialized) browser.stopReadingAloud()
         // Remember the open tabs right away in case the system ends the app.
         browser.persistTabs()
         super.onStop()

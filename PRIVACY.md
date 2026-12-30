@@ -4,6 +4,8 @@ TaskGecko has no server of its own and collects nothing about you. Everything be
 
 ## What is kept on your phone
 - Tabs, history, bookmarks (with their folders), downloads and saved pages.
+- Per-site choices from the shield menu, including script control, cookies, app redirects and permissions.
+- Debug log is off by default. When you turn it on under Settings > About, a small recent diagnostic log is kept on your phone only; page addresses are shortened to remove queries and fragments, and passwords and API keys are never logged. Nothing is sent unless you tap Share debug log and choose an app in Android's share sheet.
 - Installed extensions, and which official TaskGecko plugins you chose to add.
 - Cookies and site data, like any browser (you can block or clear them under Settings > Privacy & security).
 - Passwords you chose to save. They are encrypted with a key of the Android Keystore that cannot leave the phone. Viewing them asks for your phone lock.
@@ -11,8 +13,8 @@ TaskGecko has no server of its own and collects nothing about you. Everything be
 - Private tabs keep nothing: no history, no cookies after they close, no saved tabs, no bookmarks, and no passwords are offered for saving. Their pages are hidden from screenshots by default. Extensions do not run in private tabs unless you turn on "Allow in private tabs" for that extension (official TaskGecko plugins never run in private tabs). If you turn on "AI in private tabs", those chats stay in memory only and are never saved to AI chat history. If you turn on "Lock private tabs with biometrics", Android's fingerprint, face or screen-lock prompt runs on your phone; the app never sees or stores your biometric data. If you turn on "Open links in private tab", links and files that other apps send to TaskGecko open in a private tab.
 
 ## What leaves your phone
-- **Websites you visit** receive the requests that any browser sends. You can reduce this with the cookie policy, HTTPS-only mode and an ad blocker such as uBlock Origin.
-- **Link and image previews** fetch the link's page details and preview image, or the image itself, from the site using the cookies of the tab they were opened from (the private session for a private tab), and do not save them to history. **Selected text** is only sent to your search engine if you open the search from its preview page, and to your AI provider only if you tap Send in the AI panel; password selections never offer Search web or Ask AI.
+- **Websites you visit** receive the requests that any browser sends. You can reduce this with the cookie policy, HTTPS-only mode, script control (block JavaScript globally or per site) and an ad blocker such as uBlock Origin.
+- **Link and image previews** fetch the link's page details and preview image, or the image itself, from the site using the cookies of the tab they were opened from (the private session for a private tab), and do not save them to history. **Selected text** is only sent to your search engine if you open the search from its preview page, and to your AI provider only if you tap Send in the AI panel. Read aloud uses Android's text-to-speech engine on your phone and sends no text to TaskGecko or the internet; password selections never offer Search web, Ask AI or Read aloud.
 - **Long-term memory and projects:** facts, project instructions and project folders are stored only in app-private storage on this device. They are sent to the AI provider you configured as part of the chat context only when memory is switched on and the chat is not a private-tab chat. Private-tab chats never read or change long-term memory. Memory is stored as individual items with stable ids, not as automatic summaries of chats; you can edit or delete each item, and the AI asks for confirmation before any memory change.
 - **Your network status stays on the phone.** Android's network state is read only to show "No internet connection" instead of "Site not found" when an address cannot be reached.
 - **Reader mode and picture-in-picture** run on your phone. Reader mode reads the page already loaded and shows a cleaned copy; picture-in-picture only moves the page's video into Android's floating window. Neither sends page text or other data anywhere. A video in a picture-in-picture window is visible over other apps, just like any floating video.
@@ -35,6 +37,8 @@ TaskGecko has no server of its own and collects nothing about you. Everything be
 - Stop an extension in private tabs: Extensions > Allow in private tabs (off by default for every extension).
 - Remove an MCP connector's tools and tokens: Settings > MCP connectors > Delete, or tap Sign out to remove its OAuth sign-in while keeping the connector disabled. Disable individual tools under Your connectors, or use Block all, to hide or block tools without deleting the connector.
 - Choose whether links from other apps open privately, or lock private tabs behind your screen lock: Settings > Privacy & security > Private tabs.
+- Block JavaScript for all sites under Settings > Privacy & security > Script control, or for one site from the shield in the address bar.
+- Keep diagnostics off with the Debug log switch under Settings > About.
 - Clear history, cookies, site data, AI chats: Settings > Privacy & security.
 
 There is no account, no advertising and no analytics.

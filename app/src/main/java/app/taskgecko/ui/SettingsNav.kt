@@ -65,7 +65,7 @@ private fun headerOf(p: SPage): PageHeader = when (p) {
     SPage.SEARCH -> PageHeader("Search", "Engines, suggestions and your own engines", "search", "\ud83d\udd0d")
     SPage.TABS -> PageHeader("Tabs & gestures", "Toolbar, gestures, tab sleep and media", "tabs", "\u25a2")
     SPage.PERMISSIONS -> PageHeader("Permissions", "Sites and Android app permissions", "pin", "\u270b")
-    SPage.BPRIVACY -> PageHeader("Privacy & security", "Cookies, connections, private tabs and data", "sheild", "\ud83d\udee1\ufe0f")
+    SPage.BPRIVACY -> PageHeader("Privacy & security", "Cookies, scripts, connections, private tabs and data", "sheild", "\ud83d\udee1\ufe0f")
     SPage.BACKUP -> PageHeader("Backup & restore", "One encrypted file for your data", "save", "\ud83d\udcbe")
     SPage.AI -> PageHeader("AI settings", "Models, agent, tools and privacy", "sparkles", "\u2726")
     SPage.PROVIDERS -> PageHeader("Providers & models", "API keys and fallback routes", "key", "\ud83d\udd11")
@@ -128,7 +128,7 @@ private val MAIN_SECTIONS = listOf(
             HubEntry(
                 SPage.BPRIVACY,
                 "Privacy & security",
-                "Fingerprinting, cookies, secure connections, other apps, private tab lock and clearing data",
+                "Fingerprinting, cookies, script control, secure connections, other apps, private tab lock and clearing data",
                 "sheild",
                 "\ud83d\udee1\ufe0f",
             ),
@@ -164,7 +164,7 @@ private val MAIN_SECTIONS = listOf(
             HubEntry(
                 SPage.ABOUT,
                 "About",
-                "Version, update check, help with AI setup and free resources",
+                "Version, update check, debug log, help with AI setup and free resources",
                 "info",
                 "\u2139\ufe0f",
             ),
@@ -274,7 +274,7 @@ fun SettingsNav(
                     SPage.PROMPT -> SettingsScreen(vm)
                     SPage.MCP -> McpScreen(vm, onOpenOAuthUrl)
                     SPage.PRIVACY -> AiPrivacyScreen(vm)
-                    SPage.ABOUT -> AboutSettings(onOpenUrl)
+                    SPage.ABOUT -> AboutSettings(onOpenUrl, prefs)
                 }
             }
         }

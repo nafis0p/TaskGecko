@@ -1,5 +1,7 @@
 package app.taskgecko.browser
 
+import app.taskgecko.data.DebugLog
+
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -236,9 +238,11 @@ class Downloads(context: Context) {
         save()
 
         if (body == null) {
+            DebugLog.w("Downloads", "No data for " + DebugLog.safeUrl(uri))
             update(id) { it.copy(state = "failed", error = "The site sent no data") }
             return items.first { it.id == id }
         }
+        DebugLog.i("Downloads", "Started " + DebugLog.safeUrl(uri))
         // The data is copied while the user decides where it goes.
         jobs[id] = scope.launch { guarded(id) { copyLoop(id, body, part, 0L) } }
         return items.first { it.id == id }
@@ -448,6 +452,7 @@ class Downloads(context: Context) {
             throw e
         } catch (e: Exception) {
             val why = e.message ?: "Download failed"
+            DebugLog.e("Downloads", "Transfer failed: " + why, e)
             update(id) { it.copy(state = "failed", error = why) }
         } finally {
             jobs.remove(id)
@@ -495,6 +500,7 @@ class Downloads(context: Context) {
             }
         } catch (e: Exception) {
             val why = "Could not save: " + (e.message ?: "unknown error")
+            DebugLog.e("Downloads", why + " (" + DebugLog.safeUrl(item.url) + ")", e)
             update(item.id) { it.copy(state = "failed", error = why) }
         } finally {
             savingIds.remove(item.id)

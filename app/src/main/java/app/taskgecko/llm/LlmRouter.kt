@@ -1,5 +1,6 @@
 package app.taskgecko.llm
 
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.Provider
 import app.taskgecko.data.Store
 import kotlinx.coroutines.CoroutineStart
@@ -508,6 +509,8 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
                             if (signatures.size > 400) signatures.clear()
                             for ((id, sig) in parsed.signatures) signatures[id] = Sig(sig, via)
                         }
+                        val fallbacks = if (attempts.isEmpty()) "" else " after: " + attempts.joinToString("; ")
+                        DebugLog.i("LLM", "Chat via " + via + fallbacks)
                         return@withContext ChatResult(
                             parsed.content,
                             parsed.toolCalls,
@@ -560,12 +563,14 @@ class LlmRouter(private val store: Store, private val client: OkHttpClient) {
                     } else {
                         " (compatibility retries: " + compatNotes.distinct().joinToString(", ") + ")"
                     }
-                    throw LlmException(
-                        p.name + " returned HTTP " + code + ": " + errBody.take(300) + tried,
-                    )
+                    val message = p.name + " returned HTTP " + code + ": " + errBody.take(300) + tried
+                    DebugLog.e("LLM", message)
+                    throw LlmException(message)
                 }
             }
-            throw LlmException("All providers failed: " + attempts.joinToString("; "))
+            val message = "All providers failed: " + attempts.joinToString("; ")
+            DebugLog.e("LLM", message)
+            throw LlmException(message)
         }
 
     /** True for provider hosts known to reject non-standard reasoning fields on input messages. */

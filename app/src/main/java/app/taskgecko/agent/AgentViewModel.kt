@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.taskgecko.browser.BrowserController
 import app.taskgecko.data.AppPrefs
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.Chat
 import app.taskgecko.data.ChatEntry
 import app.taskgecko.data.ChatProject
@@ -603,6 +604,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
         }
         val gen = ++runGen
         running = true
+        DebugLog.i("AI", "Run started (private=" + privateTab + ")")
         entries.add(LogEntry(Kind.USER, goal))
         persistChat()
         val ctx = pendingContext
@@ -621,8 +623,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
                 if (gen == runGen) entries.add(LogEntry(Kind.INFO, "Stopped."))
                 throw e
             } catch (e: Exception) {
+                DebugLog.e("AI", "Run failed: " + (e.message ?: e.toString()))
                 if (gen == runGen) entries.add(LogEntry(Kind.ERROR, e.message ?: e.toString()))
             } finally {
+                DebugLog.i("AI", "Run finished")
                 running = false
                 streaming = false
                 streamingText = ""
