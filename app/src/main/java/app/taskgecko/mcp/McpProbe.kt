@@ -53,6 +53,7 @@ object McpProbe {
         oauth: McpOAuthService,
         headerVariables: Map<String, String> = emptyMap(),
     ): McpProbeResult = withContext(Dispatchers.IO) {
+        val server = server.copy(url = McpHttp.normalizeLocal(server.url))
         if (!McpHttp.isAllowedUrl(server.url)) {
             return@withContext McpProbeResult(
                 McpProbeKind.ERROR,

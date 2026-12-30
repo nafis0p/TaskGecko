@@ -13,6 +13,8 @@
 - Official plugins now cover Back to top, Video speed, Dark pages, Video & audio and Ask AI RAG. All are optional, bundled with the app, work offline, and can be disabled or removed like any other extension. They run in normal tabs only.
 
 **Fixes**
+- Local MCP connector URLs using `http://0.0.0.0` (or `::`) now work like `127.0.0.1` / `::1`: they are normalized to loopback before checking and connecting.
+- Pull to refresh now uses GeckoView's PanZoomController touch detail and compositor scroll offset, so a pull only fires at the top of a page (never while scrolling), respects CSS `overscroll-behavior-y`, and shows a 48dp spinner until the reloaded page finishes.
 - Subtitle retrieval improved for YouTube, Facebook and X/Twitter: tries multiple caption formats and tracks, reads Facebook's uploaded/auto-generated caption URLs and X/Twitter's VTT and HLS subtitle tracks (including network-loaded captions), and parses VTT/SRT cues more reliably.
 - Link previews are now live Chrome-style pages: long-pressing a link opens a native bottom sheet with a separate GeckoView/GeckoSession on the shared Firefox engine, with loading/error states, Close, and "Open in tab" choices for a normal tab or an incognito tab. The current page stays unchanged, non-link long presses keep the ordinary menu, and the preview session is closed when the sheet is dismissed.
 - MCP Registry discovery search no longer closes the app on unexpected replies or link/engine errors: results are sanitized and capped, malformed entries are skipped, and any search failure is shown as a message instead of crashing.

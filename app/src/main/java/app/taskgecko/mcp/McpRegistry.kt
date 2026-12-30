@@ -29,7 +29,26 @@ object McpHttp {
         if (u.scheme == "https") return true
         if (u.scheme != "http") return false
         val host = u.host.lowercase()
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "10.0.2.2"
+        return host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" ||
+            host == "::1" || host == "[::1]" || host == "::" || host == "[::]" || host == "10.0.2.2"
+    }
+
+    /**
+     * The unspecified address 0.0.0.0 (or ::) means this device when typed directly, but Firefox
+     * and some HTTP stacks refuse to connect to it. Map it to 127.0.0.1 / ::1 so local MCP servers
+     * behave the same as with an explicit loopback address.
+     */
+    fun normalizeLocal(url: String): String {
+        val trimmed = url.trim()
+        val u = trimmed.toHttpUrlOrNull() ?: return trimmed
+        if (u.scheme != "http" && u.scheme != "https") return trimmed
+        val fixed = when (u.host.lowercase()) {
+            "0.0.0.0" -> "127.0.0.1"
+            "::", "[::]", "0:0:0:0:0:0:0:0", "[0:0:0:0:0:0:0:0]" -> "::1"
+            "::ffff:0.0.0.0", "[::ffff:0.0.0.0]" -> "::1"
+            else -> return trimmed
+        }
+        return u.newBuilder().host(fixed).build().toString()
     }
 
     fun hostOf(url: String): String = url.trim().toHttpUrlOrNull()?.host ?: url.take(60)
@@ -195,7 +214,7 @@ object McpRegistry {
      * server.json file or a registry API detail URL. Only Streamable HTTP remotes are accepted.
      */
     suspend fun importFromUrl(http: OkHttpClient, rawUrl: String): McpRegistryServer = withContext(Dispatchers.IO) {
-        val url = rawUrl.trim()
+        val url = McpHttp.normalizeLocal(rawUrl.trim())
         if (!McpHttp.isAllowedUrl(url)) {
             throw IOException("Enter an HTTPS registry URL (a server.json or registry API URL).")
         }
@@ -468,6 +487,7 @@ fun buildRegistryServer(
     }
     var url = remote.url
     for (key in urlVars) url = url.replace("{$key}", valueOf(key))
+    url = McpHttp.normalizeLocal(url)
     if (url.contains('{') || url.contains('}')) {
         return RegistryResolution(null, emptyList(), "The connector URL still has an unresolved variable.")
     }

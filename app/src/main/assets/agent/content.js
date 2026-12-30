@@ -218,6 +218,24 @@
       port.postMessage({ type: 'native-pip', on: !!(e && e.detail && e.detail.on) });
     } catch (err) {}
   }, true);
+
+  // Pages with overscroll-behavior-y: none or contain manage their own top-edge bounce, so the
+  // browser should not trigger pull-to-refresh on them.
+  function reportOverscroll() {
+    try {
+      var style = window.getComputedStyle(document.documentElement);
+      var v = String(style.overscrollBehaviorY || style.overscrollBehavior || '').trim();
+      port.postMessage({ type: 'overscroll', none: /^(none|contain)$/i.test(v) });
+    } catch (e) {
+      port.postMessage({ type: 'overscroll', none: false });
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', reportOverscroll, { once: true });
+  } else {
+    reportOverscroll();
+  }
+  window.addEventListener('load', reportOverscroll, { once: true });
   var acting = false; // true while the agent itself is acting (its events are not "user" events)
 
   // ---------------------------------------------------------------- background playback

@@ -169,7 +169,7 @@ class McpClient(
     /** POST one JSON-RPC message. id == null means notification (no reply expected). */
     private fun send(body: JsonObject, id: Int?, oauthToken: String? = null): JsonObject? {
         val b = Request.Builder()
-            .url(server.url)
+            .url(McpHttp.normalizeLocal(server.url))
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", negotiatedVersion)
             .header("User-Agent", McpHttp.USER_AGENT)

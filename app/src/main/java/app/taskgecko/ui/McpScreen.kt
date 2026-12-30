@@ -1174,7 +1174,7 @@ private fun CustomAddDialog(
 
     fun buildCandidate(requireName: Boolean): Pair<McpServer?, String> {
         if (requireName && name.trim().isEmpty()) return Pair(null, "Enter a name for this connector.")
-        val cleanUrl = url.trim()
+        val cleanUrl = McpHttp.normalizeLocal(url.trim())
         if (cleanUrl.isEmpty()) return Pair(null, "Enter the server URL.")
         if (!McpHttp.isAllowedUrl(cleanUrl)) {
             return Pair(null, "Use an HTTPS server URL (HTTP localhost is allowed for development).")
