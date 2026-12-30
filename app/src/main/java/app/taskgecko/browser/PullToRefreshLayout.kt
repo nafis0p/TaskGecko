@@ -23,7 +23,18 @@ private const val REFRESH_PULL_DP = 240f
  * Gecko reports that the new page finished loading.
  */
 class PullToRefreshLayout(context: Context) : FrameLayout(context) {
-    private val webView: GeckoView get() = getChildAt(0) as GeckoView
+    /**
+     * The Firefox view. The refresh spinner is added in the constructor, so GeckoView is not
+     * necessarily child 0; look it up by type instead of assuming an index.
+     */
+    private val webView: GeckoView?
+        get() {
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child is GeckoView) return child
+            }
+            return null
+        }
     private val threshold = REFRESH_PULL_DP * context.resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val spinnerSize = (48f * context.resources.displayMetrics.density).toInt()
@@ -62,6 +73,12 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
                 topMargin = spinnerTop
             },
         )
+    }
+
+    override fun onViewAdded(child: View) {
+        super.onViewAdded(child)
+        // GeckoView is added after this layout is constructed; keep the spinner above the page.
+        if (child !== spinner && spinner.parent === this) bringChildToFront(spinner)
     }
 
     /** Gates only the pull gesture; normal touches always reach GeckoView. */
@@ -121,12 +138,13 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
         pulling = false
         pullAllowed = false
         distance = 0f
+        val view = webView ?: return
         if (!pullEnabled || refreshing || overscrollDisabled || pageScrollY > 0 || !pullGate()) {
-            webView.onTouchEvent(event)
+            view.onTouchEvent(event)
             return
         }
         // One PZC dispatch for DOWN: lets Gecko decide scrollability without a second DOWN.
-        webView.onTouchEventForDetailResult(event).accept(
+        view.onTouchEventForDetailResult(event).accept(
             { result ->
                 pullAllowed = result?.handledResult() == PanZoomController.INPUT_RESULT_UNHANDLED &&
                     (result?.scrollableDirections() ?: 0) and PanZoomController.SCROLLABLE_FLAG_BOTTOM == 0
@@ -136,14 +154,13 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            handleDown(event)
-            return true
-        }
-        return false
+        // Claim the gesture from ACTION_DOWN; onTouchEvent then receives DOWN once and forwards
+        // every event to GeckoView itself (calling handleDown here too would send DOWN twice).
+        return event.actionMasked == MotionEvent.ACTION_DOWN
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val view = webView
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 handleDown(event)
@@ -161,7 +178,7 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
                     spinner.visibility = View.VISIBLE
                     return true
                 }
-                webView.onTouchEvent(event)
+                view?.onTouchEvent(event)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -175,11 +192,11 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
                     }
                     return true
                 }
-                webView.onTouchEvent(event)
+                view?.onTouchEvent(event)
                 return true
             }
             else -> {
-                webView.onTouchEvent(event)
+                view?.onTouchEvent(event)
                 return true
             }
         }
