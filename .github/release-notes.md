@@ -1,10 +1,13 @@
-## TaskGecko 2.7.1
+## TaskGecko 2.8.0
 
-**Install:** download `taskgecko-v2.7.1.apk` below and open it (Android 8.0 or newer). The `SHA256SUMS.txt` file lets you check the download.
+**Install:** download `taskgecko-v2.8.0.apk` below and open it (Android 8.0 or newer). The `SHA256SUMS.txt` file lets you check the download.
 
-**Important:** TaskGecko 2.7.1 uses the new `app.taskgecko` package and app name. It installs alongside an older Browser Agent build rather than replacing it, so data is not transferred automatically. To keep your data, first create a backup in the old app (Settings > Backup), export any chats you want to keep, then install TaskGecko and restore the backup or import the chats. Backups and chat exports made by older Browser Agent versions are accepted. After restoring, you can uninstall the old app.
+**Important:** TaskGecko 2.8.0 uses the `app.taskgecko` package and app name. It installs alongside an older Browser Agent build rather than replacing it, so data is not transferred automatically. To keep your data, first create a backup in the old app (Settings > Backup), export any chats you want to keep, then install TaskGecko and restore the backup or import the chats. Backups and chat exports made by older Browser Agent versions are accepted. After restoring, you can uninstall the old app.
 
 **What's new**
+- Live link previews: long-press a link to open its real page in a native bottom sheet with its own GeckoView/GeckoSession (loading/error states, Close, and Open in tab → Normal or Incognito).
+- Translation everywhere: on-device Firefox Translations where supported, with an explicit online fallback on phones whose engine is unavailable.
+- Full custom Video & audio player by default, with YouTube/Facebook/X link copy and direct downloads, distraction-hiding settings, improved captions and Android PiP from the plugin.
 - Backup and chat compatibility: backups saved by older Browser Agent builds and older Browser Agent chat exports can now be restored and imported in TaskGecko.
 - TaskGecko rename: the app name, launcher label, widgets, settings and About pages, extension and bridge identities, export/backup formats, and Android package/application ID now use TaskGecko throughout.
 - MCP connectors: open Settings > MCP connectors to search the official MCP Registry and add remote connectors that can work on your phone (Streamable HTTP over HTTPS; local stdio packages and SSE-only servers are filtered out). Add a listed connector, create a Custom connector, or import a `server.json` / registry entry from a URL. TaskGecko checks each connector before adding it, supports OAuth sign-in with PKCE and dynamic client registration as well as API keys and manual Authorization headers, and stores OAuth tokens encrypted on the phone (excluded from backups and cleared on sign-out or delete). Custom connectors have a per-header editor with secret masking and `${name}` placeholders filled from Personal data values. Connector cards show the last health check, MCP protocol/server version and OAuth token state, with recovery steps for revoked tokens or changed auth requirements. Tools can be searched and managed with bulk actions (allow read-only, ask for writes, block all) and per-tool Allow, Ask, Block or Disable; disabled tools are hidden from the AI.

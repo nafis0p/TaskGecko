@@ -41,9 +41,8 @@ class SiteSettings(context: Context) {
      * Older versions stored "block" under cookies|site, which now means block all cookies.
      */
     fun cookieMode(site: String): String {
-        when (map["cookie|" + site]) {
-            "all", "third", "allow" -> return map["cookie|" + site]!!
-        }
+        val mode = map["cookie|" + site]
+        if (mode == "all" || mode == "third" || mode == "allow") return mode
         if (map["cookies|" + site] == "block") return "all"
         return ""
     }

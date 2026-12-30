@@ -271,6 +271,11 @@ browser.runtime.onMessage.addListener(function (msg, sender) {
     var tabId = msg.tabId != null ? msg.tabId : senderTab;
     var work = tabId != null ? scanTab(tabId) : Promise.resolve(null);
     return work.then(function (resp) {
+      if (!resp && tabId != null && page[tabId]) {
+        // A failed/timed-out scan must not leave the previous scan's links shown as current.
+        delete page[tabId]['scan'];
+        delete page[tabId]['links'];
+      }
       if (resp && resp.items) mergeReport(tabId, 'scan', resp.items);
       if (resp && resp.links) mergeReport(tabId, 'links', resp.links);
       return { ok: true, items: tabId != null ? allItems(tabId) : [] };

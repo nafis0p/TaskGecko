@@ -120,7 +120,7 @@ class McpClient(
         val readOnly = ((t["annotations"] as? JsonObject)?.get("readOnlyHint") as? JsonPrimitive)
             ?.booleanOrNull == true
         return McpTool(
-            name = t["name"]!!.jsonPrimitive.content,
+            name = (t["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
             description = (t["description"] as? JsonPrimitive)?.contentOrNull ?: "",
             schema = (t["inputSchema"] as? JsonObject) ?: buildJsonObject { put("type", "object") },
             readOnly = readOnly,

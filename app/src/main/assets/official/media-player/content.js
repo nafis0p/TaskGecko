@@ -265,6 +265,7 @@
       var norm = texts[i].replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
       var m;
       var guard = 0;
+      re.lastIndex = 0;
       while ((m = re.exec(norm)) && guard < 20 && out.length < 12) {
         guard++;
         var u = unescapeMediaUrl(m[0]);
@@ -272,6 +273,7 @@
         seen[u] = true;
         out.push({ url: u, mime: 'video/mp4', kind: 'video', title: 'X / Twitter video', progressive: true });
       }
+      re.lastIndex = 0;
     }
     return out;
   }
@@ -940,6 +942,9 @@
   }
 
   var nativePipActive = false;
+  document.addEventListener('taskgecko:native-pip-state', function (e) {
+    nativePipActive = !!(e && e.detail && e.detail.on);
+  }, true);
 
   /** GeckoView Android does not support HTML PiP; ask the browser's own PiP bridge instead. */
   function askNativePip(on) {
@@ -1345,10 +1350,12 @@
   }
 
   function layoutAll() {
-    for (var i = 0; i < states.length; i++) {
+    for (var i = states.length - 1; i >= 0; i--) {
       var st = states[i];
       if (!st.el || !st.el.isConnected) {
         if (st.host && st.host.parentNode) st.host.parentNode.removeChild(st.host);
+        try { delete st.el.__baMediaState; } catch (e) {}
+        states.splice(i, 1);
         continue;
       }
       layoutState(st);

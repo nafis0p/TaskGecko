@@ -691,9 +691,17 @@
     return out;
   }
 
+  function notifyPipState(on) {
+    try { document.dispatchEvent(new CustomEvent('taskgecko:native-pip-state', { detail: { on: !!on } })); } catch (e) {}
+  }
+
   function setPip(on) {
-    if (!on) return clearPip();
+    if (!on) {
+      notifyPipState(false);
+      return clearPip();
+    }
     if (pipVideo) {
+      notifyPipState(true);
       return {
         ok: true, active: true,
         width: pipVideo.videoWidth || 16,
@@ -748,6 +756,7 @@
     if (document.documentElement) document.documentElement.style.setProperty('overflow', 'hidden', 'important');
     if (document.body) document.body.style.setProperty('overflow', 'hidden', 'important');
     try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+    notifyPipState(true);
     return {
       ok: true, active: true,
       width: best.videoWidth || 16,
@@ -1351,7 +1360,40 @@
 
     // Lists of the original and the copied elements, taken before anything is removed, so that
     // the n-th element of one is the n-th element of the other.
+    // cloneNode(true) does not copy shadow trees. Flatten open shadow roots into the saved HTML
+    // and collect their styles so web-component pages are not empty offline.
+    var shadowRoots = [];
+    var shadowCss = '';
+    (function collectShadows(root, path, depth) {
+      if (!root || depth > 6 || shadowRoots.length >= 60) return;
+      var kids = root.children || [];
+      for (var i = 0; i < kids.length && shadowRoots.length < 60; i++) {
+        var el = kids[i];
+        var nextPath = path.concat(i);
+        var sr;
+        try { sr = shadowOf(el); } catch (e) {}
+        if (sr) {
+          shadowRoots.push({ path: nextPath, root: sr });
+          try {
+            var st = sr.querySelectorAll ? sr.querySelectorAll('style') : [];
+            for (var s = 0; s < st.length; s++) shadowCss += (st[s].textContent || '') + '\n';
+          } catch (e) {}
+        }
+        collectShadows(el, nextPath, depth + 1);
+      }
+    })(document.documentElement, [], 0);
+
     var clone = document.documentElement.cloneNode(true);
+    for (var sh = 0; sh < shadowRoots.length; sh++) {
+      var host = clone;
+      var pth = shadowRoots[sh].path;
+      for (var pi = 0; pi < pth.length && host; pi++) host = host.children ? host.children[pth[pi]] : null;
+      if (!host) continue;
+      try {
+        var nodes = shadowRoots[sh].root.cloneNode(true).childNodes;
+        while (nodes.length) host.appendChild(nodes[0]);
+      } catch (e) {}
+    }
     // The zoom of the site is not part of the page itself.
     clone.style.removeProperty('zoom');
     function all(sel) { return Array.prototype.slice.call(clone.querySelectorAll(sel)); }
@@ -1476,7 +1518,7 @@
     try {
       var adopted = document.adoptedStyleSheets;
       if (adopted && adopted.length) {
-        var extra = '';
+        var extra = shadowCss;
         Array.prototype.forEach.call(adopted, function (s) { extra += rulesText(s) + '\n'; });
         if (extra.trim()) {
           var st2 = document.createElement('style');

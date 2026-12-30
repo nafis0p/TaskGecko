@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // A release build gets these from its tag (see .github/workflows/release.yml).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 9
-        versionName = (project.findProperty("versionName") as String?) ?: "2.7.1"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10
+        versionName = (project.findProperty("versionName") as String?) ?: "2.8.0"
 
         // GeckoView's omni AAR bundles every ABI; keep the two ARM ones
         // (32-bit phones need armeabi-v7a, modern phones use arm64-v8a).

@@ -100,9 +100,10 @@ private fun AddonRemoteImage(
         value = Amo.loadImage(url)?.asImageBitmap()
     }
     val cs = MaterialTheme.colorScheme
-    if (bitmap != null) {
+    val loaded = bitmap
+    if (loaded != null) {
         Image(
-            bitmap = bitmap!!,
+            bitmap = loaded,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier,

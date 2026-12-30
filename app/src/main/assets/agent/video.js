@@ -147,7 +147,8 @@ window.__videoInit = function (env) {
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line) { flush(); header = false; continue; }
-      if (/^(WEBVTT|NOTE|STYLE|REGION)\b/.test(line)) { flush(); header = true; continue; }
+      if (i === 0 && /^WEBVTT\b/.test(line)) continue;
+      if (/^(NOTE|STYLE|REGION)\b/.test(line)) { flush(); header = true; continue; }
       if (header) continue;
       var m = /((?:\d+:)?\d+:\d+(?:[.,]\d+)?)\s*-->/.exec(line);
       if (m) {
@@ -286,29 +287,72 @@ window.__videoInit = function (env) {
     return out;
   }
 
+  // Finds elements inside open or closed shadow roots (YouTube's modern player uses them).
+  function deepFindAll(sel, limit, startRoot) {
+    var max = limit || 200;
+    var out = [];
+    var start = Date.now();
+    function walk(root, depth) {
+      if (!root || depth > 7 || out.length >= max || Date.now() - start > 120) return;
+      try {
+        var found = root.querySelectorAll ? root.querySelectorAll(sel) : [];
+        for (var i = 0; i < found.length && out.length < max; i++) {
+          if (out.indexOf(found[i]) < 0) out.push(found[i]);
+        }
+        var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        for (var j = 0; j < all.length && out.length < max; j++) {
+          if ((j & 63) === 0 && Date.now() - start > 120) return;
+          var sr = shadowRootOf(all[j]);
+          if (sr) walk(sr, depth + 1);
+        }
+      } catch (e) {}
+    }
+    walk(startRoot || document, 0);
+    return out;
+  }
+
+  function deepFindOne(sel, startRoot) {
+    return deepFindAll(sel, 1, startRoot)[0] || null;
+  }
+
+  function findWithin(root, sel) {
+    if (!root) return null;
+    try {
+      var direct = root.querySelector ? root.querySelector(sel) : null;
+      if (direct) return direct;
+    } catch (e) {}
+    return deepFindOne(sel, root);
+  }
+
   // The transcript panel of YouTube, opened by the script when it is not open yet. Only for the
-  // video that is open in this page.
+  // video that is open in this page. Handles both the legacy Polymer rows and the newer
+  // <transcript-segment-view-model> rows inside shadow roots.
   async function ytDomTranscript() {
-    var rows = document.querySelectorAll('ytd-transcript-segment-renderer');
+    var ROW_SEL = 'ytd-transcript-segment-renderer, transcript-segment-view-model';
+    var rows = deepFindAll(ROW_SEL, 400);
     if (!rows.length) {
       var findBtn = function () {
-        return document.querySelector('ytd-video-description-transcript-section-renderer button, button[aria-label*="ranscript"]');
+        var list = deepFindAll(
+          'ytd-video-description-transcript-section-renderer button, ytd-engagement-panel-section-list-renderer button, button[aria-label*="ranscript"], [aria-label*="ranscript"]',
+          20,
+        );
+        return list[0] || null;
       };
       var btn = findBtn();
       if (!btn) {
-        var more = document.querySelector('#description-inline-expander #expand, #expand');
+        var more = deepFindOne('#description-inline-expander #expand, #expand');
         if (more) more.click();
         await sleep(500);
         btn = findBtn();
       }
       if (btn) btn.click();
-      for (var i = 0; i < 24 && !document.querySelectorAll('ytd-transcript-segment-renderer').length; i++) await sleep(250);
-      rows = document.querySelectorAll('ytd-transcript-segment-renderer');
+      for (var i = 0; i < 24 && !deepFindAll(ROW_SEL, 1).length; i++) await sleep(250);
+      rows = deepFindAll(ROW_SEL, 400);
     }
     var out = [];
     for (var j = 0; j < rows.length; j++) {
-      var ts = rows[j].querySelector('.segment-timestamp');
-      var tx = rows[j].querySelector('.segment-text');
+      var ts = findWithin(rows[j], '.segment-timestamp, .ytwTranscriptSegmentViewModelTimestamp, [class*="Timestamp"]');
+      var tx = findWithin(rows[j], '.segment-text, span[role="text"], [class*="TranscriptSegmentViewModelText"]');
       if (!ts || !tx) continue;
       var s = tx.textContent.replace(/\s+/g, ' ').trim();
       if (s) out.push([secs(ts.textContent.trim()), s]);
