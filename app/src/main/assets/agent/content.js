@@ -219,6 +219,41 @@
     } catch (err) {}
   }, true);
 
+  // The official video plugin can ask for the current video's captions via a DOM event; the
+  // bridge reads them with its own content-script rights and returns formatted timed text.
+  document.addEventListener('taskgecko:get-captions', function (e) {
+    var requestId = e && e.detail && e.detail.requestId;
+    var job = video ? video.getTranscript() : Promise.resolve({ ok: false, msg: 'The video helper did not load.' });
+    job.then(function (d) {
+      var text = '';
+      if (d && d.ok && Array.isArray(d.segs)) {
+        text = d.segs.map(function (s) {
+          var sec = Math.max(0, Math.floor(Number(s[0]) || 0));
+          var m = Math.floor(sec / 60);
+          var r = sec % 60;
+          return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r + ' ' + String(s[1] || '');
+        }).join('\n');
+      }
+      try {
+        document.dispatchEvent(new CustomEvent('taskgecko:caption-result', { detail: {
+          requestId: requestId,
+          ok: !!(d && d.ok),
+          text: text,
+          source: (d && d.source) || '',
+          lang: (d && d.lang) || '',
+          msg: (d && d.msg) || '',
+        } }));
+      } catch (err) {}
+    }, function (err) {
+      try {
+        document.dispatchEvent(new CustomEvent('taskgecko:caption-result', { detail: {
+          requestId: requestId, ok: false, text: '',
+          msg: String(err && err.message ? err.message : err),
+        } }));
+      } catch (e2) {}
+    });
+  }, true);
+
   // Pages with overscroll-behavior-y: none or contain manage their own top-edge bounce, so the
   // browser should not trigger pull-to-refresh on them.
   function reportOverscroll() {
