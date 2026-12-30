@@ -15,18 +15,17 @@ import androidx.core.content.ContextCompat
 import app.taskgecko.MainActivity
 import app.taskgecko.MediaActionReceiver
 import app.taskgecko.MediaPlaybackService
-import app.taskgecko.data.AppPrefs
 
 /**
  * Keeps media playing while the app is in the background. When the "Play media in the background"
- * setting is on, a playing tab gets a media notification and a small foreground service keeps the
- * app alive so the page keeps playing. When the setting is off the service is stopped (and the
- * browser pauses media when it leaves the screen).
+ * setting is on (or a page's video plugin explicitly asked for background playback), a playing tab
+ * gets a media notification and a small foreground service keeps the app alive so the page keeps
+ * playing. When the setting is off the service is stopped (and the browser pauses media when it
+ * leaves the screen).
  */
 class MediaPlaybackManager(
     context: Context,
     private val browser: BrowserController,
-    private val prefs: AppPrefs,
     private val askPermission: (Array<String>, (Boolean) -> Unit) -> Unit,
 ) {
     private val appContext: Context = context.applicationContext
@@ -46,7 +45,7 @@ class MediaPlaybackManager(
 
     /** Starts, updates or stops the playback service and its notification. */
     fun update() {
-        val tab = if (prefs.backgroundPlayback) browser.playingMediaTab() else null
+        val tab = browser.backgroundMediaTab()
         if (tab == null) {
             stopService()
             return
@@ -75,7 +74,7 @@ class MediaPlaybackManager(
 
     /** The notification of the media that is playing now. */
     fun notification(tab: BrowserTab? = null): Notification {
-        val current = tab ?: browser.playingMediaTab()
+        val current = tab ?: browser.backgroundMediaTab()
         val title = current?.mediaTitle?.takeIf { it.isNotBlank() }
             ?: current?.title?.takeIf { it.isNotBlank() }
             ?: "Playing media"

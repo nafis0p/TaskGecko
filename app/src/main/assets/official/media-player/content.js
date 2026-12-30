@@ -679,7 +679,7 @@
       '.ba-wrap.custom .ba-panel { display: flex; }',
       '.ba-titlebar {',
       '  position: absolute; left: 0; right: 0; top: 0; display: none; align-items: center; gap: 8px;',
-      '  padding: 8px 10px; pointer-events: none; color: #fff;',
+      '  padding: 8px 126px 8px 10px; pointer-events: none; color: #fff;',
       '  background: linear-gradient(rgba(0,0,0,.68), rgba(0,0,0,0));',
       '  font: 600 13px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;',
       '}',
@@ -718,6 +718,15 @@
       '}',
       '.ba-wrap.native .ba-strip, .ba-wrap.custom .ba-strip { display: flex; }',
       '.ba-strip .ba-btn { min-width: 32px; height: 30px; border-radius: 9px; font-size: 14px; }',
+      '.ba-lock { pointer-events: auto; width: 30px; height: 30px; min-width: 30px; padding: 0; }',
+      '.ba-unlock { position: absolute; top: 6px; right: 6px; z-index: 12; display: none; pointer-events: auto;',
+      '  width: 34px; height: 34px; min-width: 34px; padding: 0; border-radius: 50%;',
+      '  background: rgba(16,16,24,.84); border: 1px solid rgba(255,255,255,.25); }',
+      '.ba-wrap.custom.locked .ba-unlock { display: inline-flex; }',
+      '.ba-wrap.locked .ba-panel, .ba-wrap.locked .ba-strip, .ba-wrap.locked .ba-trigger,',
+      '.ba-wrap.locked .ba-titlebar, .ba-wrap.locked .ba-settings, .ba-wrap.locked .ba-menu,',
+      '.ba-wrap.locked .ba-playlists, .ba-wrap.locked .ba-captions, .ba-wrap.locked .ba-speed,',
+      '.ba-wrap.locked .ba-sheet { display: none !important; }',
       '.ba-menu, .ba-playlists, .ba-captions, .ba-speed {',
       '  position: fixed; left: 8px; right: 8px; bottom: 8px; max-height: 62vh; overflow-y: auto;',
       '  display: none; pointer-events: auto; color: #fff; background: rgba(16,16,24,.97);',
@@ -820,6 +829,29 @@
       { tag: 'path', attrs: { fill: 'currentColor', opacity: '.2', d: 'M21.2 5.41v5.18c0 3.77 0 5.66-1.18 6.83c-1.17 1.17-3.05 1.17-6.83 1.17H2.71V13.4c0-3.77 0-5.66 1.18-6.83C5.06 5.4 6.94 5.4 10.71 5.4z' } },
       { tag: 'path', attrs: { fill: 'none', stroke: 'currentColor', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-width': '1.5', d: 'm2.67 2.67l18.66 18.66M9.4 5.41h11.2M2.68 10.13c0-.67 0-1 .04-1.28A3.9 3.9 0 0 1 5.58 5.6M3.4 18.57h13.22c.65 0 .97 0 1.24-.03q.3-.04.57-.1m2.89-4.57c0 .65 0 .98-.04 1.25a3.6 3.6 0 0 1-.67 1.71M18.6 1.71l.86.87c1.33 1.33 2 2 2 2.83s-.66 1.5-2 2.83l-.87.87' } },
       { tag: 'path', attrs: { fill: 'none', stroke: 'currentColor', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-width': '1.5', d: 'm5.42 22.29l-.88-.88c-1.33-1.34-2-2-2-2.83s.66-1.5 2-2.83l.88-.89' } },
+    ],
+    background_play: [
+      { tag: "path", attrs: { fill: "none", stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "2", d: "M2 13.565C2 11.512 4 11 6 11v9a4 4 0 0 1-4-4zm20 0C22 11.512 20 11 18 11v9a4 4 0 0 0 4-4zM6 20V10a6 6 0 1 1 12 0v10" } },
+    ],
+    backward_10s: [
+      { tag: "ellipse", attrs: { cx: "11.66", cy: "12", fill: "currentColor", opacity: ".2", rx: "10.24", ry: "10.15" } },
+      { tag: "path", attrs: { stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "1.5", d: "m3.1 3.07l-.25 1.17c-.23 1.09-.35 1.63-.08 2.04s.8.53 1.9.76l1.17.25", fill: "none" } },
+      { tag: "path", attrs: { stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "1.5", d: "M2.73 16.68A10.15 10.15 0 1 0 13.87 2.1C8.4.93 4.92 4.76 3.46 6.06", fill: "none" } },
+      { tag: "path", attrs: { stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "1.5", d: "m7.1 9.93l.77-.49c.68-.43 1.02-.65 1.28-.5c.26.14.26.54.26 1.34v5.62m7.63-3.5c0 2-.52 3.63-2.34 3.63s-2.33-1.62-2.33-3.63s.6-3.63 2.33-3.63c1.74 0 2.34 1.63 2.34 3.63", fill: "none" } },
+    ],
+    forward_10s: [
+      { tag: "ellipse", attrs: { cx: "12.3", cy: "12", fill: "currentColor", opacity: ".2", rx: "10.24", ry: "10.15" } },
+      { tag: "path", attrs: { stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "1.5", d: "m20.86 3.07l.25 1.17c.24 1.09.35 1.63.09 2.04c-.27.41-.82.53-1.9.76l-1.18.25", fill: "none" } },
+      { tag: "path", attrs: { stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "1.5", d: "M21.23 16.68A10.15 10.15 0 1 1 10.1 2.1c5.48-1.17 8.94 2.66 10.4 3.96", fill: "none" } },
+      { tag: "path", attrs: { stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "1.5", d: "m6.9 9.93l.77-.49c.68-.43 1.02-.65 1.28-.5c.25.14.25.54.25 1.34v5.62m7.64-3.5c0 2-.52 3.63-2.34 3.63s-2.33-1.62-2.33-3.63s.6-3.63 2.33-3.63c1.74 0 2.34 1.63 2.34 3.63", fill: "none" } },
+    ],
+    lock_off: [
+      { tag: "rect", attrs: { width: "18", height: "12", x: "3", y: "10", rx: "2", fill: "none", stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "2" } },
+      { tag: "path", attrs: { d: "M6 10V5a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v1", fill: "none", stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "2" } },
+    ],
+    lock_on: [
+      { tag: "rect", attrs: { width: "18", height: "12", x: "3", y: "10", rx: "2", fill: "none", stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "2" } },
+      { tag: "path", attrs: { d: "M6 6a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v4H6z", fill: "none", stroke: "currentColor", 'stroke-linecap': "round", 'stroke-linejoin': "round", 'stroke-width': "2" } },
     ],
   };
 
@@ -924,15 +956,21 @@
     titlebar.className = 'ba-titlebar';
     var titleText = document.createElement('div');
     titleText.className = 'ba-title';
+    var lockBtn = makeIconButton('lock_off', 'Lock controls', 'ba-lock');
     titlebar.appendChild(titleText);
+    titlebar.appendChild(lockBtn);
     wrap.appendChild(titlebar);
+    var unlockBtn = makeIconButton('lock_on', 'Unlock controls', 'ba-unlock');
+    wrap.appendChild(unlockBtn);
 
     var panel = document.createElement('div');
     panel.className = 'ba-panel';
 
     var row1 = document.createElement('div');
     row1.className = 'ba-row';
+    var back10 = makeIconButton('backward_10s', 'Back 10 seconds', '');
     var play = makeButton('', 'Play', '');
+    var forward10 = makeIconButton('forward_10s', 'Forward 10 seconds', '');
     var time = document.createElement('span');
     time.className = 'ba-time';
     time.textContent = '0:00 / 0:00';
@@ -944,7 +982,9 @@
     seek.step = '1';
     seek.value = '0';
     seek.setAttribute('aria-label', 'Seek');
+    row1.appendChild(back10);
     row1.appendChild(play);
+    row1.appendChild(forward10);
     row1.appendChild(time);
     row1.appendChild(seek);
 
@@ -971,6 +1011,7 @@
     var speed = makeButton('1\u00d7', 'Playback speed', 'wide');
     var loop = makeIconButton('repeat', 'Repeat', '');
     var pip = makeIconButton('pip', 'Picture-in-picture', '');
+    var bgPlay = makeIconButton('background_play', 'Play in background', '');
     var full = makeIconButton('fullscreen', 'Fullscreen', '');
     var dl = makeIconButton('download', 'Download video', 'wide');
     var copy = makeIconButton('copy', 'Copy media link', '');
@@ -982,6 +1023,7 @@
     row2.appendChild(speed);
     row2.appendChild(loop);
     row2.appendChild(pip);
+    row2.appendChild(bgPlay);
     row2.appendChild(full);
     row2.appendChild(dl);
     row2.appendChild(copy);
@@ -1016,13 +1058,19 @@
     settingsEl.appendChild(playLabel);
     var playRow = document.createElement('div');
     playRow.className = 'ba-settings-row';
+    var setBack = makeIconButton('backward_10s', 'Back 10 seconds', 'wide');
+    var setForward = makeIconButton('forward_10s', 'Forward 10 seconds', 'wide');
     var setSpeed = makeButton('1\u00d7', 'Playback speed', 'wide');
     var setLoop = makeButton('Repeat', 'Repeat', 'wide');
     var setPip = makeButton('PiP', 'Picture-in-picture', 'wide');
+    var setBg = makeIconButton('background_play', 'Play in background', 'wide');
     var setFull = makeButton('Fullscreen', 'Fullscreen', 'wide');
+    playRow.appendChild(setBack);
+    playRow.appendChild(setForward);
     playRow.appendChild(setSpeed);
     playRow.appendChild(setLoop);
     playRow.appendChild(setPip);
+    playRow.appendChild(setBg);
     playRow.appendChild(setFull);
     settingsEl.appendChild(playRow);
 
@@ -1085,12 +1133,16 @@
     st.captionsEl = captionsSheet;
     st.speedEl = speedSheet;
     st.titleText = titleText;
+    st.lockBtn = lockBtn;
+    st.unlockBtn = unlockBtn;
     st.settingsEl = settingsEl;
     st.hideSection = hideSection;
     st.modeNote = modeNote;
     st.modeBtn = modeBtn;
     st.panel = panel;
+    st.back10 = back10;
     st.play = play;
+    st.forward10 = forward10;
     st.time = time;
     st.seek = seek;
     st.mute = mute;
@@ -1100,13 +1152,17 @@
     st.speed = speed;
     st.loop = loop;
     st.pip = pip;
+    st.bgPlay = bgPlay;
     st.full = full;
     st.dl = dl;
     st.copy = copy;
     st.links = links;
+    st.setBack = setBack;
+    st.setForward = setForward;
     st.setSpeed = setSpeed;
     st.setLoop = setLoop;
     st.setPip = setPip;
+    st.setBg = setBg;
     st.setFull = setFull;
     st.setBright = setBright;
     st.setBrightVal = setBrightVal;
@@ -1156,6 +1212,14 @@
       }
     }
     play.addEventListener('click', function (e) { e.preventDefault(); togglePlay(); });
+    back10.addEventListener('click', function () { skipBy(st, -10); });
+    forward10.addEventListener('click', function () { skipBy(st, 10); });
+    setBack.addEventListener('click', function () { skipBy(st, -10); });
+    setForward.addEventListener('click', function () { skipBy(st, 10); });
+    lockBtn.addEventListener('click', function () { toggleLocked(st); });
+    unlockBtn.addEventListener('click', function () { toggleLocked(st); });
+    bgPlay.addEventListener('click', function () { startBackgroundPlayback(st); });
+    setBg.addEventListener('click', function () { startBackgroundPlayback(st); });
 
     seek.addEventListener('input', function () {
       st.seeking = true;
@@ -1344,6 +1408,71 @@
     }
   }
 
+  function skipBy(st, seconds) {
+    var el = st && st.el;
+    if (!el) return;
+    var d = Number(el.duration);
+    var cur = Number(el.currentTime) || 0;
+    var next = cur + seconds;
+    if (isFinite(d) && d > 0) next = Math.max(0, Math.min(d, next));
+    else next = Math.max(0, next);
+    try { el.currentTime = next; } catch (e) {}
+    updateState(st);
+  }
+
+  function toggleLocked(st) {
+    if (!st || !st.wrap) return;
+    st.locked = !st.locked;
+    st.wrap.classList.toggle('locked', st.locked);
+    if (st.locked) closeOverlays(st);
+    updateState(st);
+    toast(st.locked ? 'Controls locked' : 'Controls unlocked');
+  }
+
+  function restorePlayer(st) {
+    if (!st || !st.backgroundMode) return;
+    st.backgroundMode = false;
+    st.wrap.classList.remove('background-mode');
+    updateState(st);
+    scheduleLayout();
+  }
+
+  /** Closes the custom player and keeps the media playing with the browser's background playback. */
+  function startBackgroundPlayback(st) {
+    if (!st || !st.el) return;
+    var el = st.el;
+    var wasPlaying = !el.paused && !el.ended;
+    if (st.locked) {
+      st.locked = false;
+      st.wrap.classList.remove('locked');
+    }
+    closeOverlays(st);
+    st.backgroundMode = true;
+    st.wrap.classList.add('background-mode');
+    if (st.host) st.host.style.display = 'none';
+    if (st.customFs) exitCustomFs(st);
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        var p = document.exitFullscreen();
+        if (p && p.catch) p.catch(function () {});
+      }
+    } catch (e) {}
+    try {
+      document.dispatchEvent(new CustomEvent('taskgecko:background-play', { detail: { on: true } }));
+    } catch (e) {}
+    if (!wasPlaying) {
+      try {
+        var playResult = el.play();
+        if (playResult && playResult.catch) {
+          playResult.catch(function () { toast('Tap play on the page to start'); });
+        }
+      } catch (e) {}
+    }
+    toast('Playing in background');
+    updateState(st);
+    scheduleLayout();
+  }
+
   function toggleFullscreen(st) {
     if (st.custom) {
       if (st.customFs) exitCustomFs(st); else enterCustomFs(st);
@@ -1448,6 +1577,8 @@
       sheetOpen: false,
       settingsOpen: false,
       floating: false,
+      locked: false,
+      backgroundMode: false,
     };
     el.__baMediaState = st;
     var host = buildUi(st);
@@ -1462,6 +1593,11 @@
         } catch (e) {}
       })(ownEvents[ev]);
     }
+    try {
+      el.addEventListener('click', function () {
+        if (st.backgroundMode) restorePlayer(st);
+      }, true);
+    } catch (e) {}
     try { el.playbackRate = preferredSpeed; } catch (e) {}
     try { el.loop = preferredRepeat !== 'off'; } catch (e) {}
     applyBrightness(st);
@@ -1620,6 +1756,20 @@
     setButtonContent(st.full, fsOn ? 'fullscreen_exit' : 'fullscreen', '');
     st.full.title = fsOn ? 'Exit fullscreen' : 'Fullscreen';
     st.full.setAttribute('aria-label', st.full.title);
+    if (st.lockBtn) {
+      setButtonContent(st.lockBtn, st.locked ? 'lock_on' : 'lock_off', '');
+      st.lockBtn.title = st.locked ? 'Unlock controls' : 'Lock controls';
+      st.lockBtn.setAttribute('aria-label', st.lockBtn.title);
+    }
+    if (st.unlockBtn) {
+      setButtonContent(st.unlockBtn, 'lock_on', '');
+      st.unlockBtn.title = 'Unlock controls';
+      st.unlockBtn.setAttribute('aria-label', st.unlockBtn.title);
+    }
+    if (st.bgPlay) {
+      st.bgPlay.title = 'Play in background';
+      st.bgPlay.setAttribute('aria-label', st.bgPlay.title);
+    }
     var isAudio = String(el.tagName).toLowerCase() === 'audio';
     st.pip.style.display = isAudio ? 'none' : '';
     st.full.style.display = isAudio ? 'none' : '';
@@ -1684,6 +1834,11 @@
     }
     mountHost(st);
     st.host.style.display = 'none';
+    if (st.backgroundMode) {
+      st.floating = false;
+      st.wrap.classList.remove('floating');
+      return;
+    }
     // A site's own fullscreen video cannot host an overlay while the video itself is the fullscreen element.
     try {
       if (document.fullscreenElement === el && !st.customFs) {
@@ -2545,6 +2700,11 @@
     }
     window.addEventListener('scroll', scheduleLayout, true);
     window.addEventListener('resize', scheduleLayout, true);
+    window.addEventListener('focus', function () {
+      for (var i = 0; i < states.length; i++) {
+        if (states[i].backgroundMode) restorePlayer(states[i]);
+      }
+    }, true);
     document.addEventListener('fullscreenchange', function () {
       for (var i = 0; i < states.length; i++) {
         var st = states[i];

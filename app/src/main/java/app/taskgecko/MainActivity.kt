@@ -352,7 +352,7 @@ class MainActivity : ComponentActivity() {
         // plays (the setting decides whether playback may continue when the app is in the background).
         browser.backgroundPlaybackAllowed = { vm.prefs.backgroundPlayback }
         browser.refreshBackgroundPlayback()
-        mediaPlayback = MediaPlaybackManager(this, browser, vm.prefs) { permissions, done ->
+        mediaPlayback = MediaPlaybackManager(this, browser) { permissions, done ->
             val ask = browser.prompts.requestAndroid
             if (ask != null) ask(permissions, done) else done(false)
         }

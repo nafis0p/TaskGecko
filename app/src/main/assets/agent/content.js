@@ -218,6 +218,12 @@
       port.postMessage({ type: 'native-pip', on: !!(e && e.detail && e.detail.on) });
     } catch (err) {}
   }, true);
+  // The official video plugin's background-play button keeps this tab playing in the background.
+  document.addEventListener('taskgecko:background-play', function (e) {
+    try {
+      port.postMessage({ type: 'background-play', on: !!(e && e.detail && e.detail.on) });
+    } catch (err) {}
+  }, true);
 
   // The official video plugin can ask for the current video's captions via a DOM event; the
   // bridge reads them with its own content-script rights and returns formatted timed text.

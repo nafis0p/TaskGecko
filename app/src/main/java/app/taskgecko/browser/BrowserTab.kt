@@ -204,6 +204,10 @@ class BrowserTab internal constructor(
     var mediaPlaying by mutableStateOf(false)
         private set
 
+    /** True when the page's video plugin asked this tab to keep playing in the background. */
+    var backgroundPlayback: Boolean = false
+        private set
+
     /** Title and artist reported by the page's media session (shown in the media notification). */
     var mediaTitle by mutableStateOf("")
         private set
@@ -334,6 +338,10 @@ class BrowserTab internal constructor(
                 // The official video plugin asks for Android's PiP window.
                 "native-pip" -> {
                     if (isTopOrTopFrame(port)) owner.requestNativePip(m.optBoolean("on"))
+                }
+                // The page's video plugin asked to keep this tab playing in the background.
+                "background-play" -> {
+                    setBackgroundPlayback(m.optBoolean("on"))
                 }
                 // The page has a login form (or no longer has one).
                 "loginform" -> {
@@ -482,6 +490,7 @@ class BrowserTab internal constructor(
                     readerAvailable = false
                     readerAtTop = true
                     isPdf = false
+                    setBackgroundPlayback(false)
                     resetTranslation()
                     navigationSeq++
                     pdfCheckSeq++
@@ -964,9 +973,18 @@ class BrowserTab internal constructor(
 
     internal fun hasMediaSession(): Boolean = mediaSession != null
 
+    /** Keeps this tab playing in the background until it navigates or the media plugin turns it off. */
+    internal fun setBackgroundPlayback(on: Boolean) {
+        if (backgroundPlayback == on) return
+        backgroundPlayback = on
+        owner.refreshBackgroundPlayback()
+        owner.onMediaChanged(this)
+    }
+
     /** Forgets the media state when the page (its session) is gone. */
     private fun clearMedia() {
         val wasPlaying = mediaPlaying
+        backgroundPlayback = false
         mediaPlaying = false
         mediaTitle = ""
         mediaArtist = ""
@@ -1095,7 +1113,7 @@ class BrowserTab internal constructor(
             port.postMessage(
                 JSONObject()
                     .put("op", "background_playback")
-                    .put("enabled", owner.backgroundPlaybackAllowed()),
+                    .put("enabled", owner.allowsBackgroundPlayback(this@BrowserTab)),
             )
         }
     }

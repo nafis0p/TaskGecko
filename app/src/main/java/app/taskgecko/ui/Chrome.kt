@@ -289,14 +289,14 @@ private fun AiButton(open: Boolean, busy: Boolean, size: Dp, onClick: () -> Unit
     ) {
         if (busy) {
             // While the AI works the spinner is the only content, so it stays clear on the
-            // resized button: a thick arc on top of a faint full ring.
+            // resized button: a rotating arc on top of a faint full ring.
             Box(
                 Modifier.size(size - 9.dp).border(2.dp, cs.onPrimary.copy(alpha = 0.25f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.fillMaxSize(),
+                WorkingSpinner(
                     color = cs.onPrimary,
+                    size = size - 9.dp,
                     strokeWidth = 2.dp,
                 )
             }

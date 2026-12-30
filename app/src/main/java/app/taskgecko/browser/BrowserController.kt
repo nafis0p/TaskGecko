@@ -191,6 +191,10 @@ class BrowserController(context: Context) {
     /** True while the "Play media in the background" setting is on. Set by MainActivity. */
     var backgroundPlaybackAllowed: () -> Boolean = { true }
 
+    /** The global setting, or a page's own background-play button for this tab. */
+    fun allowsBackgroundPlayback(tab: BrowserTab): Boolean =
+        backgroundPlaybackAllowed() || tab.backgroundPlayback
+
     /** Called when a tab starts, pauses or stops playing media (or its media title changes). */
     var onMediaStateChanged: (() -> Unit)? = null
 
@@ -589,7 +593,7 @@ class BrowserController(context: Context) {
         old?.let {
             notifyTabActive(it, false)
             // With background playback off, a tab stops playing when it is not shown.
-            if (it !== tab && it.mediaPlaying && !backgroundPlaybackAllowed()) it.pauseMedia()
+            if (it !== tab && it.mediaPlaying && !allowsBackgroundPlayback(it)) it.pauseMedia()
         }
         old?.lastUsed = now
         old?.setActive(false)
@@ -1158,17 +1162,21 @@ class BrowserController(context: Context) {
     internal fun onMediaChanged(tab: BrowserTab) {
         // With background playback off, media only plays in the tab that is on screen in the foreground.
         val shownTab = runCatching { current }.getOrNull()
-        if (!backgroundPlaybackAllowed() && tab.mediaPlaying && (tab !== shownTab || !appVisible)) {
+        if (!allowsBackgroundPlayback(tab) && tab.mediaPlaying && (tab !== shownTab || !appVisible)) {
             tab.pauseMedia()
         }
         onMediaStateChanged?.invoke()
     }
 
     /** A tab that must stay awake because it is playing media and background playback is allowed. */
-    private fun keepsPlaying(t: BrowserTab): Boolean = t.mediaPlaying && backgroundPlaybackAllowed()
+    private fun keepsPlaying(t: BrowserTab): Boolean = t.mediaPlaying && allowsBackgroundPlayback(t)
 
     /** The tab whose media is playing now (the one shown in the playback notification). */
     fun playingMediaTab(): BrowserTab? = allTabs().lastOrNull { it.mediaPlaying }
+
+    /** The tab whose media should have the background playback notification and service. */
+    fun backgroundMediaTab(): BrowserTab? =
+        allTabs().lastOrNull { it.mediaPlaying && allowsBackgroundPlayback(it) }
 
     /** Pauses media that is playing in any tab. */
     fun pausePlayingMedia() {
@@ -1187,7 +1195,7 @@ class BrowserController(context: Context) {
     /** Pauses playing media in tabs that are not shown (used when background playback is turned off). */
     fun pauseBackgroundMedia() {
         for (t in allTabs()) {
-            if (t !== current && t.mediaPlaying) t.pauseMedia()
+            if (t !== current && t.mediaPlaying && !allowsBackgroundPlayback(t)) t.pauseMedia()
         }
     }
 
@@ -1196,7 +1204,11 @@ class BrowserController(context: Context) {
     /** The activity tells whether the app is on screen; with background playback off, media pauses on leaving. */
     fun setAppVisible(visible: Boolean) {
         appVisible = visible
-        if (!visible && !backgroundPlaybackAllowed()) pausePlayingMedia()
+        if (!visible) {
+            for (t in allTabs()) {
+                if (t.mediaPlaying && !allowsBackgroundPlayback(t)) t.pauseMedia()
+            }
+        }
     }
 
     // ---------------------------------------------------------------- tab groups

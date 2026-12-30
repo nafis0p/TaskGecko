@@ -538,11 +538,9 @@ private fun BrowserPage(
                         Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AppIcon(
-                            "sparkles",
-                            size = 18.dp,
-                            tint = cs.onTertiaryContainer,
-                            fallback = "\u2726",
+                        WorkingSpinner(
+                            color = cs.onTertiaryContainer,
+                            size = 16.dp,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(

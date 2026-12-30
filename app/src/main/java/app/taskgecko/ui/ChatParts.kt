@@ -212,10 +212,10 @@ internal fun StepsGroup(
                             modifier = Modifier.padding(4.dp),
                         )
                     } else if (active) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(5.dp).size(15.dp),
-                            strokeWidth = 2.dp,
+                        WorkingSpinner(
                             color = cs.primary,
+                            modifier = Modifier.padding(5.dp),
+                            size = 15.dp,
                         )
                     } else {
                         AppIcon(
@@ -320,7 +320,7 @@ private fun ToolCallAccordion(entry: LogEntry, active: Boolean, paused: Boolean 
                     if (active && paused) {
                         AppIcon("pause", size = 14.dp, tint = cs.primary, fallback = "\u23f8")
                     } else if (active) {
-                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = cs.primary)
+                        WorkingSpinner(color = cs.primary, size = 13.dp)
                     } else {
                         AppIcon(step.icon, size = 14.dp, tint = cs.primary, fallback = step.fallback)
                     }
@@ -804,11 +804,7 @@ internal fun DeepThinkCard(
                 }
                 if (live) {
                     if (!paused) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 2.dp,
-                            color = cs.primary,
-                        )
+                        WorkingSpinner(color = cs.primary, size = 13.dp)
                     } else {
                         AppIcon(
                             "pause",
@@ -911,11 +907,7 @@ private fun DeepThinkWaiting(paused: Boolean) {
                     contentDescription = "Paused",
                 )
             } else {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = cs.primary,
-                )
+                WorkingSpinner(color = cs.primary, size = 14.dp)
             }
         }
     }
@@ -955,11 +947,7 @@ internal fun StreamingReply(
                         contentDescription = "Paused",
                     )
                 } else {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = cs.primary,
-                    )
+                    WorkingSpinner(color = cs.primary, size = 14.dp)
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(

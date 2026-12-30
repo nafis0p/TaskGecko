@@ -2,8 +2,8 @@
   "manifest_version": 2,
   "incognito": "not_allowed",
   "name": "Video & audio",
-  "version": "1.4",
-  "description": "Adds a compact inline strip to every video with Add to playlist, Download and Switch player, plus a long-press menu for Copy link, Copy title and Get captions. Includes a full custom player with speed presets and custom speed, volume, brightness, repeat and special YouTube, Facebook and X/Twitter support.",
+  "version": "1.5",
+  "description": "Adds a compact inline strip to every video with Add to playlist, Download and Switch player, plus a long-press menu for Copy link, Copy title and Get captions. Includes a full custom player with speed presets and custom speed, volume, brightness, repeat, 10-second skip, control lock, background playback and special YouTube, Facebook and X/Twitter support.",
   "browser_specific_settings": {
     "gecko": {
       "id": "media-player@taskgecko.app"

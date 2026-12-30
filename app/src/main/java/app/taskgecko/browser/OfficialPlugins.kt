@@ -93,8 +93,8 @@ object OfficialPlugins {
         OfficialPlugin(
             id = "media-player@taskgecko.app",
             name = "Video & audio",
-            description = "Compact inline video controls: a small strip on every video with Add to playlist, Download and a player-switch button, plus a long-press menu for Copy link, Copy title and Get captions. The full custom player replaces the browser's controls by default, with support for YouTube, Facebook and X/Twitter.",
-            version = "1.4",
+            description = "Compact inline video controls: a small strip on every video with Add to playlist, Download and a player-switch button, plus a long-press menu for Copy link, Copy title and Get captions. The full custom player replaces the browser's controls by default, with 10-second skip, control lock, background playback and support for YouTube, Facebook and X/Twitter.",
+            version = "1.5",
             asset = "media-player",
             icon = "video",
             iconFallback = "\ud83c\udfac",
@@ -103,8 +103,10 @@ object OfficialPlugins {
                 "Long-press a video for Copy link, Copy title and Get captions",
                 "Local named playlists saved in the plugin, with add, open and remove actions",
                 "Full custom player replaces the browser's native video controls by default",
-                "Play/pause, seek bar with buffered progress, time, volume/mute, brightness and repeat",
+                "Play/pause, 10-second rewind/forward, seek bar with buffered progress, time, volume/mute, brightness and repeat",
                 "Playback speed presets (0.25\u00d7 to 3\u00d7) plus a custom slider from 0.25\u00d7 to 4\u00d7",
+                "Lock controls to prevent accidental taps while watching",
+                "Background playback button beside fullscreen keeps audio/video playing while browsing other tabs or after leaving the app",
                 "Fullscreen and Android picture-in-picture",
                 "Copy the shareable video/post link (with timestamp on YouTube) or download the direct media file",
                 "Special link and stream extraction for YouTube, Facebook and X/Twitter, plus media links from the page and network requests",
@@ -122,7 +124,7 @@ object OfficialPlugins {
             previewCaptions = listOf(
                 "Compact strip on every video for playlist, download and player switch",
                 "Long-press for copy link, copy title and captions",
-                "Custom player with speed, volume, brightness and repeat",
+                "Custom player with speed, volume, brightness, repeat, 10s skip, lock and background playback",
             ),
         ),
         OfficialPlugin(
