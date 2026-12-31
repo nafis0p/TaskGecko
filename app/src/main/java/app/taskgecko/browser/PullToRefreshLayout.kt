@@ -60,6 +60,8 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
     private var downY = 0f
     @Volatile
     private var pullAllowed = false
+    /** Invalidates Gecko's asynchronous input-detail answers from an older gesture. */
+    private var gesture = 0
     private var pulling = false
     private var distance = 0f
     private var refreshing = false
@@ -109,6 +111,7 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
             resetPull()
             return
         }
+        gesture++
         pulling = false
         distance = threshold
         spinner.translationY = 0f
@@ -119,9 +122,10 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun resetPull() {
+        gesture++
+        pullAllowed = false
         pulling = false
         distance = 0f
-        pullAllowed = false
         spinner.visibility = View.GONE
         spinner.translationY = 0f
         spinner.alpha = 1f
@@ -131,25 +135,37 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
         pullEnabled && !refreshing && !overscrollDisabled && pullAllowed &&
             pageScrollY <= 0 && dy > touchSlop && abs(dy) > abs(dx) && pullGate()
 
-    /** Dispatches DOWN exactly once to Gecko's PanZoomController and keeps the gesture stream. */
-    private fun handleDown(event: MotionEvent) {
-        downX = event.x
-        downY = event.y
-        pulling = false
-        pullAllowed = false
-        distance = 0f
-        val view = webView ?: return
-        if (!pullEnabled || refreshing || overscrollDisabled || pageScrollY > 0 || !pullGate()) {
-            view.onTouchEvent(event)
-            return
+    /**
+     * Gecko reports whether the touched scroll chain can overscroll towards the top. The flag
+     * SCROLLABLE_FLAG_TOP means there is content above this point, so it must be clear; a vertical
+     * overscroll direction means the root scroller can be pulled. A completely non-scrollable
+     * document (UNHANDLED, no scrollable directions) can also be pulled.
+     */
+    private fun allowsPull(detail: PanZoomController.InputResultDetail?): Boolean {
+        if (detail == null) return false
+        val handled = detail.handledResult()
+        if (handled == PanZoomController.INPUT_RESULT_HANDLED_CONTENT ||
+            handled == PanZoomController.INPUT_RESULT_IGNORED
+        ) {
+            return false
         }
-        // One PZC dispatch for DOWN: lets Gecko decide scrollability without a second DOWN.
+        val scroll = detail.scrollableDirections()
+        val overscroll = detail.overscrollDirections()
+        if (scroll and PanZoomController.SCROLLABLE_FLAG_TOP != 0) return false
+        if (overscroll and PanZoomController.OVERSCROLL_FLAG_VERTICAL != 0) return true
+        return handled == PanZoomController.INPUT_RESULT_UNHANDLED &&
+            overscroll and PanZoomController.OVERSCROLL_FLAG_HORIZONTAL == 0
+    }
+
+    /**
+     * Dispatches one event to Gecko's PanZoomController and records whether a pull is allowed.
+     * Gecko's input detail can resolve asynchronously, so answers from an older gesture are ignored.
+     */
+    private fun dispatchForDetail(event: MotionEvent, token: Int) {
+        val view = webView ?: return
         view.onTouchEventForDetailResult(event).accept(
-            { result ->
-                pullAllowed = result?.handledResult() == PanZoomController.INPUT_RESULT_UNHANDLED &&
-                    (result?.scrollableDirections() ?: 0) and PanZoomController.SCROLLABLE_FLAG_BOTTOM == 0
-            },
-            { pullAllowed = false },
+            { detail -> if (token == gesture) pullAllowed = allowsPull(detail) },
+            { if (token == gesture) pullAllowed = false },
         )
     }
 
@@ -163,13 +179,32 @@ class PullToRefreshLayout(context: Context) : FrameLayout(context) {
         val view = webView
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                handleDown(event)
+                downX = event.x
+                downY = event.y
+                resetPull()
+                dispatchForDetail(event, gesture)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val dy = event.y - downY
                 val dx = event.x - downX
-                if (!pulling && canStartPull(dy, dx)) pulling = true
+                if (!pulling) {
+                    if (!canStartPull(dy, dx)) dispatchForDetail(event, gesture)
+                    if (canStartPull(dy, dx)) {
+                        pulling = true
+                        // Tell Gecko's gesture detector that the parent took over this stream.
+                        val cancel = MotionEvent.obtain(
+                            event.downTime,
+                            event.eventTime,
+                            MotionEvent.ACTION_CANCEL,
+                            downX,
+                            downY,
+                            0,
+                        )
+                        view?.onTouchEvent(cancel)
+                        cancel.recycle()
+                    }
+                }
                 if (pulling) {
                     distance = (threshold * 1.35f).coerceAtMost((dy - touchSlop) * 0.55f)
                         .coerceAtLeast(0f)

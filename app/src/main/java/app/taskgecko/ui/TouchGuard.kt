@@ -1,27 +1,24 @@
 package app.taskgecko.ui
 
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 
 /**
- * Keeps touches on an overlay from leaking through to the GeckoView page underneath. Children
- * still receive their normal clicks, scrolling and text selection; this only consumes pointers
- * that no child handled.
+ * Keeps touches on an overlay from leaking through to the GeckoView page underneath.
+ *
+ * Events are consumed only in the Final pass, after every child has already handled them in the
+ * Main pass. That keeps a live pointer-input handler on the overlay (so Android never forwards the
+ * touch to the hidden browser view) without interfering with scrolling, clicking or text selection
+ * inside the overlay's own scrollable settings and panels.
  */
 internal fun Modifier.blockPointerLeaks(): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        if (!down.isConsumed) down.consume()
+    awaitPointerEventScope {
         while (true) {
-            val event = awaitPointerEvent()
-            var anyPressed = false
+            val event = awaitPointerEvent(PointerEventPass.Final)
             for (change in event.changes) {
-                if (change.pressed) anyPressed = true
                 if (!change.isConsumed) change.consume()
             }
-            if (!anyPressed) break
         }
     }
 }
