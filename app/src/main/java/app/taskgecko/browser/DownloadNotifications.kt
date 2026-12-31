@@ -57,10 +57,9 @@ class DownloadNotifications(
     // ---------------------------------------------------------------- what the downloads report
 
     override fun changed(item: DownloadItem) {
-        val first = states[item.id] == null
         val before = states[item.id]?.state
         states[item.id] = item
-        if (first && item.state == "running") askForPermissionOnce()
+        if (item.state == "running" && before != "running") askForPermissionOnce()
 
         val now = System.currentTimeMillis()
         val sameState = before == item.state
@@ -172,7 +171,13 @@ class DownloadNotifications(
                         .setContentIntent(openApp())
                         .setContentText(
                             if (running) {
-                                if (item.total > 0) size(item.done) + " of " + size(item.total) + "  \u00b7  " + percent(item) + "%" else size(item.done)
+                                val progress = if (item.total > 0) {
+                                    size(item.done) + " of " + size(item.total) + "  \u00b7  " + percent(item) + "%"
+                                } else {
+                                    size(item.done)
+                                }
+                                val eta = downloadEtaText(item)
+                                if (eta != null) progress + "  \u00b7  " + eta else progress
                             } else {
                                 "Paused  \u00b7  " + size(item.done) + (if (item.total > 0) " of " + size(item.total) else "")
                             },
@@ -227,7 +232,9 @@ class DownloadNotifications(
         val known = running.filter { it.total > 0 }
         val done = known.sumOf { it.done }
         val total = known.sumOf { it.total }
-        val text = if (total > 0) ((done * 100) / total).toString() + "%" else ""
+        val percentText = if (total > 0) ((done * 100) / total).toString() + "%" else ""
+        val etaText = running.singleOrNull()?.let { downloadEtaText(it) }.orEmpty()
+        val text = listOf(percentText, etaText).filter { it.isNotBlank() }.joinToString("  \u00b7  ")
         return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(

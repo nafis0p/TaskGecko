@@ -571,8 +571,9 @@ class MainActivity : ComponentActivity() {
         if (!privateCredentialInFlight) privateLockEpoch++
         // Read aloud is for the page on screen; stop it when leaving the app.
         if (::browser.isInitialized) browser.stopReadingAloud()
-        // Remember the open tabs right away in case the system ends the app.
+        // Remember the open tabs and history right away in case the system ends the app.
         browser.persistTabs()
+        vm.history.flush()
         super.onStop()
     }
 

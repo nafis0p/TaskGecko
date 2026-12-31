@@ -785,9 +785,27 @@ class BrowserController(context: Context) {
     }
 
     /** A tab received a file that Firefox cannot show: save it as a download. */
-    internal fun startDownload(uri: String, headers: Map<String, String>, body: InputStream?) {
-        val item = downloads.start(uri, headers, body)
-        Toast.makeText(appContext, "Downloading " + item.name, Toast.LENGTH_SHORT).show()
+    internal fun startDownload(
+        uri: String,
+        headers: Map<String, String>,
+        body: InputStream?,
+        sourceTab: BrowserTab? = null,
+    ) {
+        val closePopup = sourceTab?.takeIf { it.closesAfterDownload() }
+        val item = downloads.start(
+            uri = uri,
+            headers = headers,
+            body = body,
+            onStarted = {
+                if (closePopup != null && closePopup.isPopup && closePopup.closesAfterDownload() &&
+                    allTabs().any { it === closePopup }
+                ) {
+                    closeRequested(closePopup)
+                }
+            },
+        )
+        val message = if (item.state == "waiting") "Choose where to save " + item.name else "Downloading " + item.name
+        Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
     }
 
     // ---------------------------------------------------------------- popups (window.open)
@@ -1014,7 +1032,11 @@ class BrowserController(context: Context) {
                     request: GeckoSession.NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny>? {
                     // A preview must not hand links to other apps or load non-web schemes.
-                    val u = request.uri
+                    val u = fixLoopbackHost(request.uri)
+                    if (u != request.uri) {
+                        session.loadUri(u)
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
                     return if (u.startsWith("http://") || u.startsWith("https://")) null
                     else GeckoResult.fromValue(AllowOrDeny.DENY)
                 }

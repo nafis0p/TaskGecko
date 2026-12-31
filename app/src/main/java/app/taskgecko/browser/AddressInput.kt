@@ -98,8 +98,8 @@ private fun parseIpv4(host: String): IntArray? {
     return out
 }
 
-/** Firefox refuses the unspecified host 0.0.0.0; for a direct visit it means this device. */
-private fun fixLoopbackHost(url: String): String {
+/** Firefox refuses the unspecified host 0.0.0.0; on a phone it means this device (127.0.0.1). */
+internal fun fixLoopbackHost(url: String): String {
     val m = URL_PARTS.matchEntire(url) ?: return url
     val scheme = m.groupValues[1]
     if (!scheme.equals("http", true) && !scheme.equals("https", true)) return url

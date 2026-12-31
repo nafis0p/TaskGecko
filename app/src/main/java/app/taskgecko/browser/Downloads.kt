@@ -43,8 +43,13 @@ import java.util.concurrent.TimeUnit
 // Files from this size on count as large for the setting Ask only for large files.
 private const val LARGE_BYTES = 25L * 1024L * 1024L
 
+// Downloads can be large and slow. Connecting still has a limit, but once connected there is no
+// read or write timeout: a slow or temporarily quiet transfer must not be cut off halfway.
+private const val DOWNLOAD_CONNECT_TIMEOUT_S = 60L
+private const val DOWNLOAD_IO_TIMEOUT_S = 0L
+
 /**
- * One downloaded file. The state is running, paused, saving, done, failed or canceled.
+ * One downloaded file. The state is waiting, running, paused, saving, done, failed or canceled.
  * Where the finished file lives: in path (the app's folder) or in uri (a folder the user chose,
  * or the public Downloads folder).
  */
@@ -66,10 +71,33 @@ data class DownloadItem(
     val tree: String = "",
     val ask: Boolean = false,
     val part: String = "",
+    /** Last measured transfer speed in bytes per second (0 while paused or waiting). */
+    val speed: Long = 0L,
 )
 
 /** A question to the user: where should this download be saved. */
 class DownloadAsk(val id: String, val name: String, val total: Long, val host: String)
+
+/** Seconds left at the current speed, or null when it cannot be estimated yet. */
+internal fun downloadEtaSeconds(item: DownloadItem): Long? {
+    if (item.state != "running" || item.total <= 0L || item.speed <= 0L || item.done >= item.total) return null
+    val remaining = item.total - item.done
+    return ((remaining + item.speed - 1L) / item.speed).coerceAtLeast(1L)
+}
+
+/** Friendly time left for the downloads list, notifications and progress lines. */
+internal fun downloadEtaText(item: DownloadItem): String? {
+    val seconds = downloadEtaSeconds(item) ?: return null
+    return when {
+        seconds >= 3600L -> {
+            val h = seconds / 3600L
+            val m = (seconds % 3600L) / 60L
+            if (m > 0L) "$h hr $m min left" else "$h hr left"
+        }
+        seconds >= 60L -> "${seconds / 60L} min ${seconds % 60L} sec left"
+        else -> "$seconds sec left"
+    }
+}
 
 /** Told about every change of a download (on the main thread): used for the notifications. */
 interface DownloadListener {
@@ -108,11 +136,21 @@ class Downloads(context: Context) {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val paused = ConcurrentHashMap.newKeySet<String>()
     private val savingIds = ConcurrentHashMap.newKeySet<String>()
+    /** Starts held back until the user answers the save question. */
+    private val pending = ConcurrentHashMap<String, PendingTransfer>()
     private var saveJob: Job? = null
     private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+        .readTimeout(DOWNLOAD_IO_TIMEOUT_S, TimeUnit.SECONDS)
+        .writeTimeout(DOWNLOAD_IO_TIMEOUT_S, TimeUnit.SECONDS)
         .build()
+
+    /** A transfer that can wait for the user's answer before any data is read. */
+    private class PendingTransfer(
+        val start: suspend () -> Long,
+        val onStarted: (() -> Unit)? = null,
+        val close: () -> Unit = {},
+    )
 
     /** Newest first. Observable by the UI. */
     val items = mutableStateListOf<DownloadItem>()
@@ -163,9 +201,10 @@ class Downloads(context: Context) {
         items.addAll(
             loaded.map {
                 when (it.state) {
-                    "running" -> it.copy(state = "failed", error = "Interrupted", ask = false)
-                    "saving" -> it.copy(state = "failed", error = "Interrupted while saving", ask = false)
-                    else -> it.copy(ask = false)
+                    "running" -> it.copy(state = "failed", error = "Interrupted", ask = false, speed = 0L)
+                    "waiting" -> it.copy(state = "failed", error = "Interrupted before download", ask = false, speed = 0L)
+                    "saving" -> it.copy(state = "failed", error = "Interrupted while saving", ask = false, speed = 0L)
+                    else -> it.copy(ask = false, speed = 0L)
                 }
             },
         )
@@ -201,8 +240,13 @@ class Downloads(context: Context) {
 
     // ---------------------------------------------------------------- start
 
-    /** Starts saving the response. Returns the new download item. */
-    fun start(uri: String, headers: Map<String, String>, body: InputStream?): DownloadItem {
+    /** Starts saving the response, or waits for the user's answer first when asking is on. */
+    fun start(
+        uri: String,
+        headers: Map<String, String>,
+        body: InputStream?,
+        onStarted: (() -> Unit)? = null,
+    ): DownloadItem {
         val mime = header(headers, "content-type").substringBefore(';').trim()
             .ifBlank { "application/octet-stream" }
         val name = uniqueName(fileName(uri, headers, mime))
@@ -214,6 +258,8 @@ class Downloads(context: Context) {
             "large" -> total >= LARGE_BYTES
             else -> false
         }
+        val hasBody = body != null
+        val waitForAnswer = shouldAsk && hasBody
         val where = effectiveWhere(saveWhere, saveTree)
         items.add(
             0,
@@ -225,26 +271,35 @@ class Downloads(context: Context) {
                 mime = mime,
                 total = total,
                 done = 0L,
-                state = "running",
+                state = if (waitForAnswer) "waiting" else "running",
                 time = System.currentTimeMillis(),
                 where = where,
                 tree = if (where == "tree") saveTree else "",
-                ask = shouldAsk,
+                ask = waitForAnswer,
                 part = part.absolutePath,
             ),
         )
         notifyChanged(items[0])
-        if (shouldAsk) asks.add(DownloadAsk(id, name, total, uri.substringAfter("://").substringBefore('/')))
         save()
 
         if (body == null) {
             DebugLog.w("Downloads", "No data for " + DebugLog.safeUrl(uri))
-            update(id) { it.copy(state = "failed", error = "The site sent no data") }
+            update(id) { it.copy(state = "failed", error = "The site sent no data", ask = false) }
             return items.first { it.id == id }
         }
         DebugLog.i("Downloads", "Started " + DebugLog.safeUrl(uri))
-        // The data is copied while the user decides where it goes.
-        jobs[id] = scope.launch { guarded(id) { copyLoop(id, body, part, 0L) } }
+        val transfer = PendingTransfer(
+            start = { copyLoop(id, body, part, 0L) },
+            onStarted = onStarted,
+            close = { runCatching { body.close() } },
+        )
+        if (waitForAnswer) {
+            // Nothing is read from the site until the user chooses where to save it.
+            pending[id] = transfer
+            asks.add(DownloadAsk(id, name, total, uri.substringAfter("://").substringBefore('/')))
+        } else {
+            launchTransfer(id, transfer)
+        }
         return items.first { it.id == id }
     }
 
@@ -294,7 +349,7 @@ class Downloads(context: Context) {
             mime = mimeGuess,
             total = -1L,
             done = 0L,
-            state = "running",
+            state = if (shouldAsk) "waiting" else "running",
             time = System.currentTimeMillis(),
             where = where,
             tree = if (where == "tree") saveTree else "",
@@ -303,10 +358,9 @@ class Downloads(context: Context) {
         )
         items.add(0, item)
         notifyChanged(item)
-        if (shouldAsk) asks.add(DownloadAsk(id, name, -1L, uri.substringAfter("://").substringBefore('/')))
         save()
-        jobs[id] = scope.launch {
-            guarded(id) {
+        val transfer = PendingTransfer(
+            start = {
                 val builder = Request.Builder().url(uri)
                 for ((key, value) in headers) {
                     val k = key.trim()
@@ -328,7 +382,13 @@ class Downloads(context: Context) {
                     update(id) { it.copy(total = if (len > 0) len else it.total, mime = mime) }
                     copyLoop(id, body.byteStream(), part, 0L)
                 }
-            }
+            },
+        )
+        if (shouldAsk) {
+            pending[id] = transfer
+            asks.add(DownloadAsk(id, name, -1L, uri.substringAfter("://").substringBefore('/')))
+        } else {
+            launchTransfer(id, transfer)
         }
         return item
     }
@@ -340,7 +400,7 @@ class Downloads(context: Context) {
         val i = items.indexOfFirst { it.id == id }
         if (i < 0 || items[i].state != "running") return
         paused.add(id)
-        items[i] = items[i].copy(state = "paused")
+        items[i] = items[i].copy(state = "paused", speed = 0L)
         notifyChanged(items[i])
         save()
     }
@@ -355,7 +415,7 @@ class Downloads(context: Context) {
         val item = items[i]
         if (item.state == "paused" && jobs.containsKey(id)) {
             paused.remove(id)
-            items[i] = item.copy(state = "running")
+            items[i] = item.copy(state = "running", speed = 0L)
             notifyChanged(items[i])
             save()
             return
@@ -377,23 +437,30 @@ class Downloads(context: Context) {
             return
         }
         paused.remove(id)
-        items[i] = item.copy(state = "running", error = "", part = part.absolutePath, done = have)
+        items[i] = item.copy(state = "running", error = "", part = part.absolutePath, done = have, speed = 0L)
         notifyChanged(items[i])
         save()
-        jobs[id] = scope.launch { guarded(id) { rangeTransfer(items.first { it.id == id }, part, have) } }
+        jobs[id] = scope.launch {
+            try {
+                guarded(id) { rangeTransfer(items.first { it.id == id }, part, have) }
+            } finally {
+                jobs.remove(id)
+            }
+        }
     }
 
     /** Stops a running or paused download and throws away what was downloaded. */
     fun cancel(id: String) {
         paused.remove(id)
+        discardPending(id)
         jobs[id]?.cancel()
         asks.removeAll { it.id == id }
         val i = items.indexOfFirst { it.id == id }
         if (i < 0) return
         val item = items[i]
-        if (item.state == "running" || item.state == "paused") {
+        if (item.state == "running" || item.state == "paused" || item.state == "waiting") {
             if (item.part.isNotBlank()) runCatching { File(item.part).delete() }
-            items[i] = item.copy(state = "canceled", part = "", ask = false)
+            items[i] = item.copy(state = "canceled", part = "", ask = false, speed = 0L)
             notifyChanged(items[i])
             save()
         }
@@ -402,6 +469,7 @@ class Downloads(context: Context) {
     /** Removes the entry and deletes the file. */
     fun delete(id: String) {
         paused.remove(id)
+        discardPending(id)
         jobs[id]?.cancel()
         asks.removeAll { it.id == id }
         val item = items.firstOrNull { it.id == id } ?: return
@@ -415,7 +483,9 @@ class Downloads(context: Context) {
 
     /** Removes the finished entries from the list. The files stay on the device. */
     fun clearList() {
-        val gone = items.filter { it.state != "running" && it.state != "paused" && it.state != "saving" }
+        val gone = items.filter {
+            it.state != "running" && it.state != "paused" && it.state != "saving" && it.state != "waiting"
+        }
         items.removeAll(gone)
         for (g in gone) notifyRemoved(g.id)
         save()
@@ -425,12 +495,28 @@ class Downloads(context: Context) {
     fun answerAsk(id: String, name: String, where: String, tree: String) {
         asks.removeAll { it.id == id }
         val i = items.indexOfFirst { it.id == id }
-        if (i < 0) return
+        if (i < 0) {
+            discardPending(id)
+            return
+        }
         val place = effectiveWhere(where, tree)
         val clean = cleanName(name).ifBlank { items[i].name }
-        items[i] = items[i].copy(name = clean, where = place, tree = if (place == "tree") tree else "", ask = false)
+        val wasWaiting = items[i].state == "waiting"
+        val transfer = if (wasWaiting) pending.remove(id) else null
+        items[i] = items[i].copy(
+            name = clean,
+            where = place,
+            tree = if (place == "tree") tree else "",
+            ask = false,
+            state = if (wasWaiting) "running" else items[i].state,
+        )
         notifyChanged(items[i])
         save()
+        if (wasWaiting) {
+            if (transfer != null) launchTransfer(id, transfer)
+            else update(id) { it.copy(state = "failed", error = "The download could not start") }
+            return
+        }
         // If everything is downloaded already, it can be saved right now.
         if (items[i].state == "saving") startSaving(items[i])
     }
@@ -446,24 +532,48 @@ class Downloads(context: Context) {
     private suspend fun guarded(id: String, block: suspend () -> Long) {
         try {
             val size = block()
-            update(id) { it.copy(done = size, total = size, state = "saving", error = "") }
+            update(id) { it.copy(done = size, total = size, state = "saving", error = "", speed = 0L) }
             main.post { afterTransfer(id) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val why = e.message ?: "Download failed"
             DebugLog.e("Downloads", "Transfer failed: " + why, e)
-            update(id) { it.copy(state = "failed", error = why) }
+            update(id) { it.copy(state = "failed", error = why, speed = 0L) }
         } finally {
             jobs.remove(id)
             paused.remove(id)
         }
     }
 
+    /** Starts a transfer in the background. */
+    private fun launchTransfer(id: String, transfer: PendingTransfer) {
+        jobs[id] = scope.launch {
+            try {
+                guarded(id) { transfer.start() }
+            } finally {
+                jobs.remove(id)
+            }
+        }
+        transfer.onStarted?.let { started -> main.post { started() } }
+    }
+
+    /** Drops a transfer that was waiting for the user and closes its response stream. */
+    private fun discardPending(id: String) {
+        val transfer = pending.remove(id) ?: return
+        runCatching { transfer.close() }
+    }
+
     /** Everything is downloaded: save it to its place, unless the user still has to choose it. */
     private fun afterTransfer(id: String) {
         val item = items.firstOrNull { it.id == id } ?: return
-        if (item.state != "saving" || item.ask) return
+        if (item.state != "saving") return
+        if (item.ask) {
+            if (asks.none { it.id == id }) {
+                asks.add(DownloadAsk(id, item.name, item.total, item.url.substringAfter("://").substringBefore('/')))
+            }
+            return
+        }
         startSaving(item)
     }
 
@@ -557,11 +667,17 @@ class Downloads(context: Context) {
     private suspend fun copyLoop(id: String, input: InputStream, part: File, offset: Long): Long {
         var done = offset
         var lastUi = 0L
+        var lastTime = System.currentTimeMillis()
+        var lastBytes = offset
         input.use { ins ->
             FileOutputStream(part, offset > 0L).use { out ->
                 val buf = ByteArray(32 * 1024)
                 while (true) {
-                    while (paused.contains(id)) delay(200)
+                    while (paused.contains(id)) {
+                        delay(200)
+                        lastTime = System.currentTimeMillis()
+                        lastBytes = done
+                    }
                     val n = ins.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -569,9 +685,16 @@ class Downloads(context: Context) {
                     currentCoroutineContext().ensureActive()
                     val now = System.currentTimeMillis()
                     if (now - lastUi > 350) {
+                        val dt = (now - lastTime).coerceAtLeast(1L)
+                        val instant = ((done - lastBytes).coerceAtLeast(0L) * 1000L) / dt
                         lastUi = now
+                        lastTime = now
+                        lastBytes = done
                         val progress = done
-                        update(id) { it.copy(done = progress) }
+                        update(id) { item ->
+                            val speed = if (item.speed > 0L) (item.speed * 2L + instant) / 3L else instant
+                            item.copy(done = progress, speed = speed)
+                        }
                     }
                 }
             }
@@ -600,7 +723,7 @@ class Downloads(context: Context) {
         } else {
             body.contentLength()
         }
-        update(item.id) { it.copy(total = total, done = offset) }
+        update(item.id) { it.copy(total = total, done = offset, speed = 0L) }
         return copyLoop(item.id, body.byteStream(), part, offset)
     }
 

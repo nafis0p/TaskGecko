@@ -97,7 +97,7 @@ class BrowserTab internal constructor(
     restoredUrl: String? = null,
     restoredTitle: String = "",
     val isPrivate: Boolean = false,
-    isPopup: Boolean = false,
+    val isPopup: Boolean = false,
     val openerId: Int = -1,
     restoredGroup: Int = -1,
 ) {
@@ -256,6 +256,9 @@ class BrowserTab internal constructor(
 
     // A popup session is attached by Firefox itself, so it must not be opened a second time.
     private var openedByEngine = isPopup
+    // True once this tab has shown a real page, so a download-only popup can be closed after the
+    // download starts while a popup showing a page is left alone.
+    private var pageLoaded = false
     private var pendingUrl: String? = null
     private var cookieSite = ""
 
@@ -357,15 +360,16 @@ class BrowserTab internal constructor(
                 "page" -> {
                     val pageUrl = m.optString("url")
                     val pageTitle = m.optString("title")
+                    if (pageUrl.isNotBlank() && pageUrl != "about:blank") pageLoaded = true
                     if (pageTitle.isNotEmpty()) title = pageTitle
                     // The address the page really has now (after redirects).
                     if (pageUrl.isNotBlank() && pageUrl != "about:blank") url = pageUrl
                     if (m.optInt("status", 0) == 404) {
                         pageError = PageError("notfound", pageUrl)
-                    } else if (!isPrivate) {
-                        // What is read in a private tab never goes into the history.
-                        owner.recordPage(pageUrl, pageTitle)
                     }
+                    // What is read in a private tab never goes into the history. A visited 404 page
+                    // is still a visit; its error page is shown on top of it.
+                    if (!isPrivate) owner.recordPage(pageUrl.ifBlank { this@BrowserTab.url }, pageTitle.ifBlank { this@BrowserTab.title })
                     owner.tabsChanged()
                 }
                 "scroll" -> {
@@ -426,7 +430,15 @@ class BrowserTab internal constructor(
 
                 // A response Firefox cannot show (a ZIP, an APK, an attachment) is a download.
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                    owner.startDownload(response.uri, response.headers, response.body)
+                    owner.startDownload(response.uri, response.headers, response.body, this@BrowserTab)
+                }
+
+                // The page title can arrive through the engine even before the page script reports.
+                override fun onTitleChange(session: GeckoSession, title: String?) {
+                    if (!title.isNullOrBlank() && title != this@BrowserTab.title) {
+                        this@BrowserTab.title = title
+                        owner.tabsChanged()
+                    }
                 }
 
                 // The page asks to be shown full screen (usually a video), or leaves full screen.
@@ -516,8 +528,29 @@ class BrowserTab internal constructor(
                     isLoading = false
                     progress = 100
                     lastLoadAt = System.currentTimeMillis()
-                    if (success) clearIfCookiesBlocked(SitePermissions.siteOf(this@BrowserTab.url).ifBlank { cookieSite })
-                    if (success) schedulePdfCheck(session)
+                    if (success) {
+                        clearIfCookiesBlocked(SitePermissions.siteOf(this@BrowserTab.url).ifBlank { cookieSite })
+                        schedulePdfCheck(session)
+                        // The page script normally reports the page for history. This native
+                        // fallback makes sure a real page is still recorded when the script did
+                        // not run (for example with JavaScript disabled or a page that replaced
+                        // its document). A short delay lets redirects and titles settle first.
+                        val settledUrl = this@BrowserTab.url
+                        handler.postDelayed(
+                            {
+                                if (session === this@BrowserTab.session && !isHome && !isPrivate &&
+                                    this@BrowserTab.url == settledUrl &&
+                                    (settledUrl.startsWith("http://") || settledUrl.startsWith("https://"))
+                                ) {
+                                    val err = pageError
+                                    if (err == null || err.kind == "notfound") {
+                                        owner.recordPage(settledUrl, title)
+                                    }
+                                }
+                            },
+                            300,
+                        )
+                    }
                     owner.tabsChanged()
                 }
 
@@ -535,6 +568,14 @@ class BrowserTab internal constructor(
                     session: GeckoSession,
                     request: GeckoSession.NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny>? {
+                    // Firefox refuses 0.0.0.0; on a phone it means this device, which is 127.0.0.1.
+                    // This also covers links, redirects and scripts, not only a typed address.
+                    val target = fixLoopbackHost(request.uri)
+                    if (target != request.uri) {
+                        syncScriptMode(target)
+                        session.loadUri(target)
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
                     syncScriptMode(request.uri)
                     val handled = AppLinkHub.intercept(
                         this@BrowserTab,
@@ -561,9 +602,27 @@ class BrowserTab internal constructor(
                     hasUserGesture: Boolean,
                 ) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
+                        val changed = url != this@BrowserTab.url
                         if (syncScriptMode(url)) reloadForScriptChange()
                         this@BrowserTab.url = url
                         owner.tabsChanged()
+                        // Same-document navigations (history.pushState in a web app) do not fire
+                        // onPageStop or reload the page script, so record them here as well.
+                        if (changed && !loading && !isHome && !isPrivate &&
+                            (url.startsWith("http://") || url.startsWith("https://"))
+                        ) {
+                            handler.postDelayed(
+                                {
+                                    if (session === this@BrowserTab.session && this@BrowserTab.url == url &&
+                                        !loading && !isHome && !isPrivate
+                                    ) {
+                                        val err = pageError
+                                        if (err == null || err.kind == "notfound") owner.recordPage(url, title)
+                                    }
+                                },
+                                400,
+                            )
+                        }
                     }
                 }
 
@@ -1008,6 +1067,9 @@ class BrowserTab internal constructor(
 
     internal fun isOpened(): Boolean = opened
 
+    /** A popup that has not shown a page yet was opened only for this download and can close. */
+    internal fun closesAfterDownload(): Boolean = isPopup && !pageLoaded
+
     /** True while the tab has no running Firefox session (it wakes up when it is shown). */
     fun isAsleep(): Boolean = !opened
 
@@ -1062,6 +1124,7 @@ class BrowserTab internal constructor(
         readerAvailable = false
         readerAtTop = true
         isPdf = false
+        pageLoaded = false
         resetTranslation()
         navigationSeq++
         pdfCheckSeq++
@@ -1165,7 +1228,7 @@ class BrowserTab internal constructor(
 
     /** Called when the page-script extension is installed: starts a load that was waiting. */
     internal fun onExtensionReady() {
-        val u = pendingUrl
+        val u = pendingUrl?.let { fixLoopbackHost(it) }
         pendingUrl = null
         if (u != null) {
             syncScriptMode(u)
@@ -1202,13 +1265,14 @@ class BrowserTab internal constructor(
 
     /** Main thread only. The address must already be normalized. */
     fun load(target: String) {
+        val address = fixLoopbackHost(target)
         isHome = false
         isPdf = false
-        syncScriptMode(target)
+        syncScriptMode(address)
         navigationSeq++
         pdfCheckSeq++
         pageError = null
-        if (opened && owner.extensionReady) session.loadUri(target) else pendingUrl = target
+        if (opened && owner.extensionReady) session.loadUri(address) else pendingUrl = address
     }
 
     fun showHome() {

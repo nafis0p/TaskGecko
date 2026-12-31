@@ -45,7 +45,11 @@ data class Chat(
 )
 
 /** A list kept in a JSON file in the app's private storage, saved in the background. */
-private class JsonFileList<T>(private val file: File, private val ser: KSerializer<List<T>>) {
+private class JsonFileList<T>(
+    private val file: File,
+    private val ser: KSerializer<List<T>>,
+    private val delayMs: Long = 800L,
+) {
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -56,9 +60,16 @@ private class JsonFileList<T>(private val file: File, private val ser: KSerializ
     fun save(items: List<T>) {
         job?.cancel()
         job = scope.launch {
-            delay(800)
-            runCatching { file.writeText(json.encodeToString(ser, items)) }
+            if (delayMs > 0L) delay(delayMs)
+            runCatching { synchronized(file) { file.writeText(json.encodeToString(ser, items)) } }
         }
+    }
+
+    /** Writes the list right away (used when the app goes to the background). */
+    fun saveNow(items: List<T>) {
+        job?.cancel()
+        job = null
+        runCatching { synchronized(file) { file.writeText(json.encodeToString(ser, items)) } }
     }
 }
 
@@ -67,17 +78,20 @@ class HistoryStore(context: Context) {
     private val file = JsonFileList(
         File(context.filesDir, "history.json"),
         ListSerializer(HistoryEntry.serializer()),
+        delayMs = 0L,
     )
 
     val entries = mutableStateListOf<HistoryEntry>().apply { addAll(file.load().map { it.sanitized() }) }
 
     fun record(url: String, title: String) {
-        if (!url.startsWith("http")) return
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
         val now = System.currentTimeMillis()
         val first = entries.firstOrNull()
         if (first != null && first.url == url && now - first.time < 60_000) {
-            if (title.isNotBlank() && title != first.title) {
-                entries[0] = first.copy(title = title)
+            val t = title.ifBlank { first.title }
+            // Refresh the title and, for a revisit after the page-load burst, the time as well.
+            if (t != first.title || now - first.time > 3000) {
+                entries[0] = first.copy(title = t, time = now)
                 file.save(entries.toList())
             }
             return
@@ -85,6 +99,11 @@ class HistoryStore(context: Context) {
         entries.add(0, HistoryEntry(url, title.ifBlank { url }, now))
         while (entries.size > MAX) entries.removeAt(entries.size - 1)
         file.save(entries.toList())
+    }
+
+    /** Writes the history immediately so a visit is not lost if Android stops the app. */
+    fun flush() {
+        file.saveNow(entries.toList())
     }
 
     fun remove(entry: HistoryEntry) {

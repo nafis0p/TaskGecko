@@ -28,6 +28,7 @@ import androidx.core.content.FileProvider
 import app.taskgecko.browser.BrowserController
 import app.taskgecko.browser.DownloadItem
 import app.taskgecko.browser.cachePdfForBrowser
+import app.taskgecko.browser.downloadEtaText
 import app.taskgecko.browser.isPdf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -212,8 +213,8 @@ private fun DownloadSettings(browser: BrowserController) {
 }
 
 /**
- * The question while a file downloads: its name and where it goes. The download already runs in
- * the background, so nothing is lost while the user decides.
+ * The question before a download starts: its name and where it goes. Nothing is read from the site
+ * until the user confirms, so "Always ask" really asks before downloading.
  */
 @Composable
 internal fun DownloadAskDialog(browser: BrowserController) {
@@ -302,13 +303,15 @@ private fun DownloadRow(
     } else {
         human(item.done)
     }
+    val eta = downloadEtaText(item)
     val place = when {
         item.uri.isBlank() -> "App folder"
         item.where == "public" -> "Downloads folder"
         else -> "Chosen folder"
     }
     val sub = when (item.state) {
-        "running" -> progress
+        "running" -> if (eta != null) progress + "  \u00b7  " + eta else progress
+        "waiting" -> "Waiting for you to choose where to save"
         "paused" -> "Paused  \u00b7  " + progress
         "saving" -> if (item.ask) "Waiting for you to choose where to save" else "Saving\u2026"
         "done" -> "Done  \u00b7  " + human(item.done) + "  \u00b7  " + place
@@ -389,6 +392,13 @@ private fun DownloadRow(
                         AppIcon("delete_bin", size = 16.dp, fallback = "\ud83d\uddd1")
                         Spacer(Modifier.width(4.dp))
                         Text("Delete")
+                    }
+                }
+                "waiting" -> {
+                    TextButton(onClick = onCancel) {
+                        AppIcon("close", size = 16.dp, fallback = "\u2715")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Cancel")
                     }
                 }
                 "canceled" -> TextButton(onClick = onDelete) {

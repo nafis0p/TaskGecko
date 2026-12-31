@@ -17,6 +17,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.taskgecko.browser.BrowserController
+import app.taskgecko.browser.fixLoopbackHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,16 +25,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 // The download keeps running after the menu is closed, so it must not belong to the menu.
 private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-private val saveClient = OkHttpClient()
+private val saveClient = OkHttpClient.Builder()
+    .connectTimeout(60, TimeUnit.SECONDS)
+    // Saving an image can wait for the user to choose where it goes; never cut off a slow site.
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .writeTimeout(0, TimeUnit.MILLISECONDS)
+    .build()
 
 /** Downloads an image from its address and adds it to the Downloads list. */
 internal fun saveImage(ctx: Context, browser: BrowserController, url: String) {
+    val target = fixLoopbackHost(url)
     saveScope.launch {
         try {
-            val resp = saveClient.newCall(Request.Builder().url(url).build()).execute()
+            val resp = saveClient.newCall(Request.Builder().url(target).build()).execute()
             if (!resp.isSuccessful) {
                 resp.close()
                 withContext(Dispatchers.Main) {
@@ -43,7 +51,7 @@ internal fun saveImage(ctx: Context, browser: BrowserController, url: String) {
             }
             val headers = resp.headers.names().associateWith { resp.header(it).orEmpty() }
             val stream = resp.body?.byteStream()
-            withContext(Dispatchers.Main) { browser.startDownload(url, headers, stream) }
+            withContext(Dispatchers.Main) { browser.startDownload(target, headers, stream) }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
                 Toast.makeText(ctx, "Could not download the image", Toast.LENGTH_SHORT).show()

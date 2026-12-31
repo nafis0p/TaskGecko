@@ -1714,6 +1714,8 @@
     sendPage();
     setTimeout(sendPage, 1500);
   });
+  window.addEventListener('popstate', function () { setTimeout(sendPage, 250); });
+  window.addEventListener('hashchange', function () { setTimeout(sendPage, 250); });
 
   // ---- Report what the USER does by hand, so the agent never works from a stale picture.
   var lastKey = '';
