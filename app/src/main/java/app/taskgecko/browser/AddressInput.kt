@@ -3,30 +3,28 @@ package app.taskgecko.browser
 import java.net.URLEncoder
 
 private val URL_WITH_SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")
-private val URL_PARTS = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*)://([^/?#]*)(.*)$")
 
 /**
  * Turns what was typed in the address bar into an address to open (or a search address).
  *
  * Local addresses (localhost, 127.0.0.1, 0.0.0.0 and the private network ranges) open over http
- * when no scheme was typed, since local servers rarely have a certificate. The unspecified host
- * 0.0.0.0 is changed to 127.0.0.1 because Firefox blocks connections to 0.0.0.0; on a phone (and
- * with adb reverse) it means the phone itself, which is 127.0.0.1.
+ * when no scheme was typed, since local servers rarely have a certificate. The host is kept as
+ * typed: Gecko is configured to connect to 0.0.0.0 (and ::) directly.
  */
 internal fun normalizeAddress(raw: String, searchTemplate: String): String {
     val t = raw.trim()
     if (t.isEmpty()) return "about:blank"
-    if (URL_WITH_SCHEME.matches(t)) return fixLoopbackHost(t)
+    if (URL_WITH_SCHEME.matches(t)) return t
     if (t.startsWith("about:")) return t
     if (t.contains(' ') || t.contains('\n') || t.contains('\t')) {
         return searchTemplate.replace("%s", URLEncoder.encode(t, "UTF-8"))
     }
     val host = hostOf(t)
     if (host != null) {
-        if (isLocalHost(host)) return fixLoopbackHost("http://" + t)
-        if (host.startsWith("[")) return fixLoopbackHost("https://" + t)
+        if (isLocalHost(host)) return "http://" + t
+        if (host.startsWith("[")) return "https://" + t
     }
-    if (t.contains('.')) return fixLoopbackHost("https://" + t)
+    if (t.contains('.')) return "https://" + t
     return searchTemplate.replace("%s", URLEncoder.encode(t, "UTF-8"))
 }
 
@@ -96,28 +94,4 @@ private fun parseIpv4(host: String): IntArray? {
         out[i] = n
     }
     return out
-}
-
-/** Firefox refuses the unspecified host 0.0.0.0; on a phone it means this device (127.0.0.1). */
-internal fun fixLoopbackHost(url: String): String {
-    val m = URL_PARTS.matchEntire(url) ?: return url
-    val scheme = m.groupValues[1]
-    if (!scheme.equals("http", true) && !scheme.equals("https", true)) return url
-    val authority = m.groupValues[2]
-    val rest = m.groupValues[3]
-    val at = authority.lastIndexOf('@')
-    val userInfo = if (at >= 0) authority.substring(0, at + 1) else ""
-    val hostPort = if (at >= 0) authority.substring(at + 1) else authority
-    val parts = splitHostPort(hostPort) ?: return url
-    val host = parts.first
-    val port = parts.second ?: ""
-    val lower = host.lowercase()
-    val fixed = when {
-        lower == "0.0.0.0" -> "127.0.0.1"
-        lower == "::" || lower == "0:0:0:0:0:0:0:0" -> "[::1]"
-        lower == "[::]" || lower == "[0:0:0:0:0:0:0:0]" -> "[::1]"
-        lower == "[::ffff:0.0.0.0]" -> "[::1]"
-        else -> return url
-    }
-    return scheme + "://" + userInfo + fixed + port + rest
 }

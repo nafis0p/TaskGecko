@@ -1032,11 +1032,7 @@ class BrowserController(context: Context) {
                     request: GeckoSession.NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny>? {
                     // A preview must not hand links to other apps or load non-web schemes.
-                    val u = fixLoopbackHost(request.uri)
-                    if (u != request.uri) {
-                        session.loadUri(u)
-                        return GeckoResult.fromValue(AllowOrDeny.DENY)
-                    }
+                    val u = request.uri
                     return if (u.startsWith("http://") || u.startsWith("https://")) null
                     else GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
@@ -2033,9 +2029,19 @@ class BrowserController(context: Context) {
             val existing = sharedRuntimeInstance
             if (existing != null) return existing
             // The web API lets the add-on site (addons.mozilla.org) install add-ons directly.
-            val settings = GeckoRuntimeSettings.Builder()
+            val builder = GeckoRuntimeSettings.Builder()
                 .extensionsWebAPIEnabled(true)
-                .build()
+            // Firefox blocks 0.0.0.0, :: and ::ffff:0.0.0.0 since Firefox 131. Users run local
+            // servers on 0.0.0.0 (for example with adb reverse), so turn that block off.
+            runCatching {
+                val config = java.io.File(context.applicationContext.filesDir, "geckoview-config.yaml")
+                config.writeText(
+                    "prefs:\n" +
+                        "  network.socket.ip_addr_any.disabled: false\n",
+                )
+                builder.configFilePath(config.absolutePath)
+            }
+            val settings = builder.build()
             val created = GeckoRuntime.create(context.applicationContext, settings)
             sharedRuntimeInstance = created
             return created

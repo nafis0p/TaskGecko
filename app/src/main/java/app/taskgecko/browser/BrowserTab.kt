@@ -568,14 +568,6 @@ class BrowserTab internal constructor(
                     session: GeckoSession,
                     request: GeckoSession.NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny>? {
-                    // Firefox refuses 0.0.0.0; on a phone it means this device, which is 127.0.0.1.
-                    // This also covers links, redirects and scripts, not only a typed address.
-                    val target = fixLoopbackHost(request.uri)
-                    if (target != request.uri) {
-                        syncScriptMode(target)
-                        session.loadUri(target)
-                        return GeckoResult.fromValue(AllowOrDeny.DENY)
-                    }
                     syncScriptMode(request.uri)
                     val handled = AppLinkHub.intercept(
                         this@BrowserTab,
@@ -1228,7 +1220,7 @@ class BrowserTab internal constructor(
 
     /** Called when the page-script extension is installed: starts a load that was waiting. */
     internal fun onExtensionReady() {
-        val u = pendingUrl?.let { fixLoopbackHost(it) }
+        val u = pendingUrl
         pendingUrl = null
         if (u != null) {
             syncScriptMode(u)
@@ -1265,14 +1257,13 @@ class BrowserTab internal constructor(
 
     /** Main thread only. The address must already be normalized. */
     fun load(target: String) {
-        val address = fixLoopbackHost(target)
         isHome = false
         isPdf = false
-        syncScriptMode(address)
+        syncScriptMode(target)
         navigationSeq++
         pdfCheckSeq++
         pageError = null
-        if (opened && owner.extensionReady) session.loadUri(address) else pendingUrl = address
+        if (opened && owner.extensionReady) session.loadUri(target) else pendingUrl = target
     }
 
     fun showHome() {

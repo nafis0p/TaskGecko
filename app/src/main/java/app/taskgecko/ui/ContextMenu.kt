@@ -17,7 +17,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.taskgecko.browser.BrowserController
-import app.taskgecko.browser.fixLoopbackHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,10 +37,9 @@ private val saveClient = OkHttpClient.Builder()
 
 /** Downloads an image from its address and adds it to the Downloads list. */
 internal fun saveImage(ctx: Context, browser: BrowserController, url: String) {
-    val target = fixLoopbackHost(url)
     saveScope.launch {
         try {
-            val resp = saveClient.newCall(Request.Builder().url(target).build()).execute()
+            val resp = saveClient.newCall(Request.Builder().url(url).build()).execute()
             if (!resp.isSuccessful) {
                 resp.close()
                 withContext(Dispatchers.Main) {
@@ -51,7 +49,7 @@ internal fun saveImage(ctx: Context, browser: BrowserController, url: String) {
             }
             val headers = resp.headers.names().associateWith { resp.header(it).orEmpty() }
             val stream = resp.body?.byteStream()
-            withContext(Dispatchers.Main) { browser.startDownload(target, headers, stream) }
+            withContext(Dispatchers.Main) { browser.startDownload(url, headers, stream) }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
                 Toast.makeText(ctx, "Could not download the image", Toast.LENGTH_SHORT).show()
