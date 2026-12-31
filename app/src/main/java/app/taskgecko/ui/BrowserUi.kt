@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -608,6 +609,24 @@ private fun BrowserPage(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            // Own refresh spinner: independent of the system animation scale so it keeps turning
+            // even when device animations are turned off.
+            if (browser.pullRefreshing) {
+                Surface(
+                    shape = CircleShape,
+                    color = cs.surface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 28.dp)
+                        .size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        WorkingSpinner(color = cs.primary, size = 24.dp, strokeWidth = 2.5.dp)
+                    }
+                }
+            }
             val err = browser.pageError
             if (home) {
                 if (privateTab) {

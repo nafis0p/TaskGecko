@@ -885,7 +885,13 @@ class BrowserTab internal constructor(
      * from the page, sends it to the translation service only after the user tapped Translate,
      * and writes the translated lines back into the same text nodes.
      */
-    fun translatePageOnline(from: String, to: String) {
+    fun translatePageOnline(
+        from: String,
+        to: String,
+        provider: String = OnlineTranslation.Provider.GOOGLE.id,
+        microsoftKey: String = "",
+        microsoftRegion: String = "",
+    ) {
         if (isHome || pageError != null || !opened) return
         val tabSession = session
         val seq = ++translationSeq
@@ -914,10 +920,27 @@ class BrowserTab internal constructor(
             }
             val text = collected.optString("text")
             val src = if (from == "auto") "auto" else from
+            val detected = collected.optString("lang").ifBlank { translationDetected }
             val translated = try {
-                OnlineTranslation.translate(text, src, to)
+                OnlineTranslation.translate(
+                    text,
+                    src,
+                    to,
+                    providerId = provider,
+                    microsoftKey = microsoftKey,
+                    microsoftRegion = microsoftRegion,
+                    detected = detected,
+                )
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: OnlineTranslation.TranslationException) {
+                if (seq == translationSeq) {
+                    translationBusy = false
+                    translationError = e.message?.ifBlank {
+                        "Online translation failed. Check your connection and try again."
+                    } ?: "Online translation failed. Check your connection and try again."
+                }
+                return@launch
             } catch (e: Exception) {
                 if (seq == translationSeq) {
                     translationBusy = false

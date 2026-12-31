@@ -673,7 +673,9 @@
     }
     if (!nodes.length) return { ok: false, msg: 'No translatable text found on this page.' };
     translateNodes = nodes;
-    return { ok: true, text: lines.join('\n'), count: nodes.length };
+    var pageLang = '';
+    try { pageLang = String(document.documentElement.lang || '').trim(); } catch (e) {}
+    return { ok: true, text: lines.join('\n'), count: nodes.length, lang: pageLang };
   }
 
   function translateApply(text) {

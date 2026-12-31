@@ -144,6 +144,11 @@ class BrowserController(context: Context) {
             webView,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
+        // The stock indicator is drawn with the system animation scale and freezes when device
+        // animations are turned off. Its arrow and circle are made transparent here and the screen
+        // draws a Compose WorkingSpinner over it while a refresh runs instead.
+        setColorSchemeColors(android.graphics.Color.TRANSPARENT)
+        setProgressBackgroundColorSchemeColor(android.graphics.Color.TRANSPARENT)
     }
 
     /** Files the websites send as downloads. */
@@ -232,6 +237,10 @@ class BrowserController(context: Context) {
 
     /** True while the activity is in the picture-in-picture window (only the page is shown). */
     var pipActive by mutableStateOf(false)
+        private set
+
+    /** True while a pull-to-refresh is running (the screen shows its own spinning indicator). */
+    var pullRefreshing by mutableStateOf(false)
         private set
 
     // The normal tabs and the private tabs are two separate windows, each with its own list.
@@ -489,7 +498,11 @@ class BrowserController(context: Context) {
         }
         container.setOnRefreshListener {
             current.reload()
-            container.postDelayed({ container.isRefreshing = false }, 700)
+            pullRefreshing = true
+            container.postDelayed({
+                container.isRefreshing = false
+                pullRefreshing = false
+            }, 700)
         }
 
         sleepHandler.postDelayed(sleepCheck, 60_000)

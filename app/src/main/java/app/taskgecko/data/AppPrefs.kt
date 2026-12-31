@@ -502,6 +502,32 @@ class AppPrefs(context: Context) {
         sp.edit().putString("translate_target", code).apply()
     }
 
+    /** Online translation service id (google by default; see OnlineTranslation.Provider). */
+    var translateProvider by mutableStateOf(sp.getString("translate_provider", "google") ?: "google")
+        private set
+
+    fun chooseTranslateProvider(id: String) {
+        translateProvider = id
+        sp.edit().putString("translate_provider", id).apply()
+    }
+
+    /** Optional free Microsoft Translator (Azure) key and region for the Microsoft provider. */
+    var translateMicrosoftKey by mutableStateOf(sp.getString("translate_ms_key", "") ?: "")
+        private set
+
+    fun chooseTranslateMicrosoftKey(key: String) {
+        translateMicrosoftKey = key
+        sp.edit().putString("translate_ms_key", key).apply()
+    }
+
+    var translateMicrosoftRegion by mutableStateOf(sp.getString("translate_ms_region", "") ?: "")
+        private set
+
+    fun chooseTranslateMicrosoftRegion(region: String) {
+        translateMicrosoftRegion = region
+        sp.edit().putString("translate_ms_region", region).apply()
+    }
+
     // ---------------------------------------------------------------- homepage background
 
     /** default, color, gradient, radial or image: what is drawn behind the start page. */
