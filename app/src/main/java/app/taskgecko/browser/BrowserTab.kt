@@ -451,8 +451,8 @@ class BrowserTab internal constructor(
                     owner.reviveTab(this@BrowserTab)
                 }
 
-                // Long press on a link opens Chrome's live page preview in a bottom sheet.
-                // Other long presses (images, plain text) keep the ordinary context menu.
+                // Long press on a link or an image: the screen shows a menu with preview,
+                // open, copy and share actions instead of opening the preview immediately.
                 override fun onContextMenu(
                     session: GeckoSession,
                     screenX: Int,
@@ -467,11 +467,7 @@ class BrowserTab internal constructor(
                     }
                     if (link == null && image == null) return
                     val label = (element.title ?: element.altText ?: "").ifBlank { link ?: image ?: "" }
-                    if (link != null) {
-                        owner.previewLink(link, label)
-                    } else {
-                        owner.showContextMenu(ContextInfo(null, image, label))
-                    }
+                    owner.showContextMenu(ContextInfo(link, image, label))
                 }
             },
         )

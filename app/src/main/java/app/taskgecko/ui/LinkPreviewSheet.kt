@@ -12,11 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -25,12 +22,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,8 +41,8 @@ import java.net.URI
 /**
  * Chrome-style live link preview. A long-pressed link loads in a separate GeckoView/GeckoSession
  * inside a native bottom sheet, using the browser's shared GeckoRuntime, so the page underneath
- * stays unchanged. The sheet offers loading and error states, a close action, and "Open in tab"
- * with a choice of a normal tab or an incognito tab.
+ * stays unchanged. Its header has incognito, new-tab and close icon actions on the right, plus
+ * loading and error states.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,7 +50,6 @@ internal fun LinkPreviewSheet(browser: BrowserController) {
     val preview = browser.linkPreview ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var chooserOpen by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val host = remember(preview.url) {
         runCatching { URI(preview.url).host }.getOrDefault(preview.url)
@@ -84,7 +77,7 @@ internal fun LinkPreviewSheet(browser: BrowserController) {
     ) {
         Column(Modifier.fillMaxWidth().height(sheetHeight)) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -103,8 +96,31 @@ internal fun LinkPreviewSheet(browser: BrowserController) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { close() }) { Text("Close") }
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = { browser.openLinkPreviewInTab(true) }) {
+                    AppIcon(
+                        "incognito",
+                        size = 20.dp,
+                        fallback = "\ud83d\udd76",
+                        contentDescription = "Open in incognito tab",
+                    )
+                }
+                IconButton(onClick = { browser.openLinkPreviewInTab(false) }) {
+                    AppIcon(
+                        "new_tab",
+                        size = 20.dp,
+                        fallback = "+",
+                        contentDescription = "Open in new tab",
+                    )
+                }
+                IconButton(onClick = { close() }) {
+                    AppIcon(
+                        "close",
+                        size = 20.dp,
+                        fallback = "\u2715",
+                        contentDescription = "Close preview",
+                    )
+                }
             }
 
             if (browser.linkPreviewLoading) {
@@ -139,38 +155,6 @@ internal fun LinkPreviewSheet(browser: BrowserController) {
                 }
             }
 
-            HorizontalDivider()
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    Button(onClick = { chooserOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                        AppIcon("open_in_app", size = 18.dp, fallback = "\u2197")
-                        Spacer(Modifier.width(8.dp))
-                        Text("Open in tab")
-                    }
-                    DropdownMenu(
-                        expanded = chooserOpen,
-                        onDismissRequest = { chooserOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Normal tab") },
-                            onClick = {
-                                chooserOpen = false
-                                browser.openLinkPreviewInTab(false)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Incognito tab") },
-                            onClick = {
-                                chooserOpen = false
-                                browser.openLinkPreviewInTab(true)
-                            },
-                        )
-                    }
-                }
-            }
         }
     }
 }
