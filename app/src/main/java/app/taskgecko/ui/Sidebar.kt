@@ -202,7 +202,7 @@ internal fun SideMenu(
                             scope.launch { savePageOffline(ctx, browser) }
                         }
                         TopAction(
-                            if (browser.isLoading) "close" else "refresh",
+                            if (browser.isLoading) "close" else "",
                             if (browser.isLoading) "\u2715" else "\u27f3",
                             if (browser.isLoading) "Stop" else "Reload",
                             !browser.isHome,

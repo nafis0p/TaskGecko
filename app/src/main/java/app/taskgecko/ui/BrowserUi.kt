@@ -604,7 +604,7 @@ private fun BrowserPage(
                 factory = { browser.container },
                 update = { v ->
                     v.visibility = if (showWeb) View.VISIBLE else View.INVISIBLE
-                    v.setPullEnabled(showWeb && pullOn)
+                    v.isEnabled = showWeb && pullOn
                 },
                 modifier = Modifier.fillMaxSize(),
             )

@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 
 import app.taskgecko.data.DebugLog
 import app.taskgecko.data.SavedGroup
@@ -51,6 +52,7 @@ private const val MAX_TABS = 12
 private const val MAX_AWAKE_TABS = 5
 
 // Pull to refresh needs a long pull, so a quick scroll can never reload the page by accident.
+private const val REFRESH_PULL_DP = 240
 
 // Side of the small square picture kept for each tab (pixels).
 private const val THUMB_SIDE = 300
@@ -137,7 +139,7 @@ class BrowserController(context: Context) {
     val webView: GeckoView = GeckoView(context)
 
     /** What the UI hosts: the Firefox view wrapped in a pull-to-refresh layout. */
-    val container: PullToRefreshLayout = PullToRefreshLayout(context).apply {
+    val container: SwipeRefreshLayout = SwipeRefreshLayout(context).apply {
         addView(
             webView,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
@@ -467,17 +469,27 @@ class BrowserController(context: Context) {
         }
         attach(normalTabs[normalIndex])
 
-        // Pull to refresh: GeckoView's PanZoomController reports whether a DOWN hit an unhandled
-        // top edge; the compositor reports the exact scroll offset. Reader mode scrolls in its own
-        // overlay, full screen videos never reload, and a just-loaded page gets a short cooldown.
-        container.setPullGate {
+        // Pull to refresh: a long pull, only at the very top of a page that is not loading and
+        // did not just finish loading. Everything else is a normal scroll. A load that hangs for
+        // a long time does not block it. Reader mode scrolls in its own overlay, so its own top
+        // state is used (the original page underneath stays at scroll 0). Full screen videos
+        // never reload the page, and pages opting out with overscroll-behavior-y: none/contain
+        // are also skipped.
+        val pull = (REFRESH_PULL_DP * context.resources.displayMetrics.density).toInt()
+        container.setDistanceToTriggerSync(pull)
+        container.setOnChildScrollUpCallback { _, _ ->
             val t = current
             val since = System.currentTimeMillis() - t.lastLoadAt
             val notAtTop = if (t.readerActive) !t.readerAtTop else t.scrollOffset > 0 || !t.domAtTop
-            !t.fullscreen && !notAtTop && !(t.isLoading && since < 10_000) && since >= 1500
+            t.fullscreen ||
+                t.overscrollDisabled ||
+                notAtTop ||
+                (t.isLoading && since < 10_000) ||
+                since < 1500
         }
-        container.onRefresh = {
+        container.setOnRefreshListener {
             current.reload()
+            container.postDelayed({ container.isRefreshing = false }, 700)
         }
 
         sleepHandler.postDelayed(sleepCheck, 60_000)
@@ -632,9 +644,6 @@ class BrowserController(context: Context) {
         wire(tab)
         if (attached) webView.releaseSession()
         webView.setSession(tab.session)
-        container.setRefreshing(false)
-        container.onPageScrolled(0)
-        container.setOverscrollDisabled(tab.overscrollDisabled)
         tab.setActive(true)
         notifyTabActive(tab, true)
         shown = tab
@@ -917,25 +926,9 @@ class BrowserController(context: Context) {
 
     // ---------------------------------------------------------------- pull to refresh
 
-    /** Real-time scroll offset from GeckoSession.CompositorScrollDelegate. */
-    internal fun onPageScrolled(y: Int) {
-        container.onPageScrolled(y)
-        if (y > 0 || current.scrollOffset != y) current.scrollOffset = y
-    }
-
-    internal fun onPageStarted() {
-        container.onPageScrolled(0)
-        container.setOverscrollDisabled(false)
-    }
-
-    /** Clears the refresh indicator when the reloaded page finishes (or fails to load). */
-    internal fun onPageStopped() {
-        container.setRefreshing(false)
-    }
-
+    /** Pages with CSS overscroll-behavior-y: none/contain opt out of pull-to-refresh. */
     internal fun setOverscrollDisabled(disabled: Boolean) {
         current.overscrollDisabled = disabled
-        container.setOverscrollDisabled(disabled)
     }
 
     // ---------------------------------------------------------------- long press menu

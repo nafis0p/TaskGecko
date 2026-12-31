@@ -191,7 +191,8 @@ internal fun AddressBar(
                 }
             } else if (!browser.isHome) {
                 BarIcon(
-                    icon = if (browser.isLoading) "close" else "refresh",
+                    // Keep the previous reload sign (the system glyph) instead of the newer SVG.
+                    icon = if (browser.isLoading) "close" else "",
                     fallback = if (browser.isLoading) "\u2715" else "\u27f3",
                     tint = cs.onSurfaceVariant,
                     description = if (browser.isLoading) "Stop loading" else "Reload page",

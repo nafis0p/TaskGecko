@@ -110,7 +110,7 @@ data class RegistryResolution(
 )
 
 private val mcpJson = Json { ignoreUnknownKeys = true }
-private val PLACEHOLDER = Regex("\\{([^{}]+)}")
+private val PLACEHOLDER = Regex("\\{([^{}]+)\\}")
 
 /** Removes characters that can break Android text layout (control chars, lone surrogates). */
 private fun cleanText(raw: String): String = buildString(raw.length) {

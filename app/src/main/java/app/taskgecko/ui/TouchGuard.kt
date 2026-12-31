@@ -7,18 +7,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 /**
  * Keeps touches on an overlay from leaking through to the GeckoView page underneath.
  *
- * Events are consumed only in the Final pass, after every child has already handled them in the
- * Main pass. That keeps a live pointer-input handler on the overlay (so Android never forwards the
- * touch to the hidden browser view) without interfering with scrolling, clicking or text selection
- * inside the overlay's own scrollable settings and panels.
+ * A live pointer-input handler is kept on the overlay so hit testing never falls through to the
+ * AndroidView below, but events are not consumed: consuming here broke scrolling inside settings
+ * and other overlay pages. Children still receive all taps, drags and text selection normally.
  */
 internal fun Modifier.blockPointerLeaks(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Final)
-            for (change in event.changes) {
-                if (!change.isConsumed) change.consume()
-            }
+            awaitPointerEvent(PointerEventPass.Final)
         }
     }
 }

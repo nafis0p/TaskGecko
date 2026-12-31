@@ -62,7 +62,7 @@ fun McpServer.effectiveHeaders(): Map<String, String> = buildMap {
     if (headerName.isNotBlank() && headerValue.isNotBlank()) put(headerName.trim(), headerValue)
 }
 
-private val headerVariable = Regex("[$][{]([A-Za-z0-9_]+)}")
+private val headerVariable = Regex("[$][{]([A-Za-z0-9_]+)\\}")
 
 private fun headerVariableValue(variables: Map<String, String>, name: String): String? =
     variables[name]?.takeIf { it.isNotEmpty() }

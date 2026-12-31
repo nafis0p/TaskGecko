@@ -488,7 +488,6 @@ class BrowserTab internal constructor(
                     if (System.currentTimeMillis() - lastErrorAt > 1000) pageError = null
                     scrollOffset = 0
                     domAtTop = true
-                    if (owner.current === this@BrowserTab) owner.onPageStarted()
                     scrollingDown = false
                     hasVideo = false
                     readerActive = false
@@ -523,7 +522,6 @@ class BrowserTab internal constructor(
                     lastLoadAt = System.currentTimeMillis()
                     if (success) clearIfCookiesBlocked(SitePermissions.siteOf(this@BrowserTab.url).ifBlank { cookieSite })
                     if (success) schedulePdfCheck(session)
-                    if (owner.current === this@BrowserTab) owner.onPageStopped()
                     owner.tabsChanged()
                 }
 
@@ -602,7 +600,6 @@ class BrowserTab internal constructor(
                         "Load error " + error.code + " (" + kind + ") " + DebugLog.safeUrl(uri ?: this@BrowserTab.url),
                     )
                     pageError = PageError(kind, uri ?: this@BrowserTab.url)
-                    if (owner.current === this@BrowserTab) owner.onPageStopped()
                     return GeckoResult.fromValue<String>(null)
                 }
             },
@@ -611,17 +608,6 @@ class BrowserTab internal constructor(
             object : GeckoSession.ScrollDelegate {
                 override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
                     scrollOffset = scrollY
-                }
-            },
-        )
-        // The compositor gives an exact, real-time scroll offset for pull-to-refresh gating.
-        s.setCompositorScrollDelegate(
-            object : GeckoSession.CompositorScrollDelegate {
-                override fun onScrollChanged(
-                    session: GeckoSession,
-                    update: GeckoSession.ScrollPositionUpdate,
-                ) {
-                    if (owner.current === this@BrowserTab) owner.onPageScrolled(update.scrollY.toInt())
                 }
             },
         )
