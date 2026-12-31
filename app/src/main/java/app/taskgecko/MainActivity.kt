@@ -335,6 +335,15 @@ class MainActivity : ComponentActivity() {
             getSharedPreferences("app_prefs", MODE_PRIVATE).getBoolean("debug_log", false),
         )
         DebugLog.i("App", "onCreate")
+        if (!crashLoggerInstalled) {
+            crashLoggerInstalled = true
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                DebugLog.crash("Crash", "Uncaught exception in " + thread.name, error)
+                if (previous != null) previous.uncaughtException(thread, error)
+                else android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }
         browser = BrowserController(this)
         browser.onEnterPictureInPicture = { width, height -> enterPip(width, height) }
         // While private tabs are open, an ongoing "Incognito is open" notification stays up; tapping it
@@ -590,6 +599,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        @Volatile
+        private var crashLoggerInstalled = false
+
         const val ACTION_CLOSE_PRIVATE_TABS = "app.taskgecko.CLOSE_PRIVATE_TABS"
         const val ACTION_WIDGET_SEARCH = "app.taskgecko.action.WIDGET_SEARCH"
         const val ACTION_WIDGET_AI = "app.taskgecko.action.WIDGET_AI"

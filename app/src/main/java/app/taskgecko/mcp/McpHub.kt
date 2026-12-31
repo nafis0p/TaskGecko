@@ -1,6 +1,8 @@
 package app.taskgecko.mcp
 
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.McpServer
+import app.taskgecko.data.friendlyNetworkError
 import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 
@@ -64,7 +66,8 @@ class McpHub(
                 throw e
             } catch (e: Exception) {
                 cache.remove(key)
-                val message = e.message ?: e.javaClass.simpleName
+                DebugLog.w("MCP", "Connection failed for " + s.name, e)
+                val message = friendlyNetworkError(e, "Connection failed.", "the server")
                 errors?.put(s.id, message)
                 log("MCP " + s.name + " failed: " + message)
             }

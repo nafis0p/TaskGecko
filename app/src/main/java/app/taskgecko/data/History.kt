@@ -69,7 +69,7 @@ class HistoryStore(context: Context) {
         ListSerializer(HistoryEntry.serializer()),
     )
 
-    val entries = mutableStateListOf<HistoryEntry>().apply { addAll(file.load()) }
+    val entries = mutableStateListOf<HistoryEntry>().apply { addAll(file.load().map { it.sanitized() }) }
 
     fun record(url: String, title: String) {
         if (!url.startsWith("http")) return
@@ -109,12 +109,20 @@ class ChatStore(context: Context) {
         ListSerializer(Chat.serializer()),
     )
 
-    val chats = mutableStateListOf<Chat>().apply { addAll(file.load()) }
+    val chats = mutableStateListOf<Chat>().apply {
+        val seen = HashSet<String>()
+        for (raw in file.load()) {
+            val clean = raw.sanitized()
+            val id = clean.id.ifBlank { UUID.randomUUID().toString() }
+            if (seen.add(id)) add(clean.copy(id = id))
+        }
+    }
 
     fun upsert(chat: Chat) {
-        val i = chats.indexOfFirst { it.id == chat.id }
+        val clean = chat.sanitized()
+        val i = chats.indexOfFirst { it.id == clean.id }
         if (i >= 0) chats.removeAt(i)
-        chats.add(0, chat)
+        chats.add(0, clean)
         while (chats.size > MAX) chats.removeAt(chats.size - 1)
         file.save(chats.toList())
     }
@@ -171,7 +179,7 @@ class ChatStore(context: Context) {
                     id = UUID.randomUUID().toString()
                 } while (!usedIds.add(id))
             }
-            incoming.add(c.copy(id = id))
+            incoming.add(c.copy(id = id).sanitized())
         }
         val merged = (incoming + chats).sortedByDescending { it.updated }.take(MAX)
         chats.clear()

@@ -626,7 +626,7 @@ private fun SavePasswordDialog() {
     // that covers the page.
     Box(Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.TopCenter) {
         Surface(
-            Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
+            Modifier.fillMaxWidth().blockPointerLeaks(),
             shape = RoundedCornerShape(22.dp),
             color = cs.surfaceContainerHigh,
             tonalElevation = 6.dp,

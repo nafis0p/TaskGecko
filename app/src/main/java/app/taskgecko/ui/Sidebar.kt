@@ -177,7 +177,7 @@ internal fun SideMenu(
                     .fillMaxHeight()
                     .fillMaxWidth(0.78f)
                     .widthIn(max = 340.dp)
-                    .pointerInput(Unit) {},
+                    .blockPointerLeaks(),
                 tonalElevation = 6.dp,
             ) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

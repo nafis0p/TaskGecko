@@ -47,6 +47,7 @@ import app.taskgecko.agent.PdfHub
 import app.taskgecko.browser.BrowserController
 import app.taskgecko.browser.BrowserUiAction
 import app.taskgecko.data.AppPrefs
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.SEARCH_ENGINES
 import java.text.DateFormat
 import java.util.Date
@@ -187,6 +188,9 @@ fun AppRoot(
         }
     }
 
+    LaunchedEffect(page) { DebugLog.i("UI", "Page: " + page.name) }
+    LaunchedEffect(aiOpen) { DebugLog.i("UI", "AI panel: " + if (aiOpen) "open" else "closed") }
+
     // Back from the store goes to the list of installed extensions, from anywhere else to the browser.
     val backTo = if (page == Page.ADDONS) Page.EXTENSIONS else Page.BROWSER
 
@@ -215,7 +219,7 @@ fun AppRoot(
             },
         )
         if (page != Page.BROWSER) {
-            Surface(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Surface(Modifier.fillMaxSize().blockPointerLeaks()) {
                 when (page) {
                     Page.SETTINGS -> SettingsNav(
                         vm,
@@ -759,7 +763,7 @@ private fun BrowserPage(
                             Box(
                                 Modifier
                                     .matchParentSize()
-                                    .pointerInput(Unit) { detectTapGestures { } },
+                                    .blockPointerLeaks(),
                             )
                             Column(
                                 Modifier.fillMaxSize().padding(24.dp),

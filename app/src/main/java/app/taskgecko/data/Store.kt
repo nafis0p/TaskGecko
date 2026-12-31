@@ -66,17 +66,20 @@ class Store(context: Context) : McpTokenStore {
 
     /** Saved AI providers. A fresh install has none: the AI stays optional until one is added. */
     var providers: List<Provider>
-        get() = load("providers", providerSer) ?: emptyList()
-        set(value) = save("providers", providerSer, value)
+        get() = (load("providers", providerSer) ?: emptyList()).map { it.sanitized() }
+        set(value) = save("providers", providerSer, value.map { it.sanitized() })
 
     /** Saved model aliases (empty until the user adds a provider and a model). */
     var aliases: List<ModelAlias>
-        get() = load("aliases", aliasSer) ?: emptyList()
-        set(value) = save("aliases", aliasSer, value)
+        get() = (load("aliases", aliasSer) ?: emptyList()).map { it.sanitized() }
+        set(value) = save("aliases", aliasSer, value.map { it.sanitized() })
 
     var mcpServers: List<McpServer>
-        get() = load("mcp", mcpSer) ?: emptyList()
-        set(value) = save("mcp", mcpSer, value)
+        get() = (load("mcp", mcpSer) ?: emptyList())
+            .map { it.sanitized() }
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.id }
+        set(value) = save("mcp", mcpSer, value.map { it.sanitized() })
 
     private fun mcpTokenKey(serverId: String) = "mcp_oauth_$serverId"
 
@@ -88,125 +91,132 @@ class Store(context: Context) : McpTokenStore {
     }
 
     override fun clearMcpToken(serverId: String) {
-        prefs.edit().remove(mcpTokenKey(serverId)).apply()
+        runCatching { prefs.edit().remove(mcpTokenKey(serverId)).apply() }
+            .onFailure { DebugLog.e("Store", "Could not clear an MCP token", it) }
     }
 
     /** Private values (email, password, phone, card...) the AI can only use through placeholders. */
     var vault: Map<String, String>
-        get() = load("vault", vaultSer) ?: emptyMap()
+        get() = (load("vault", vaultSer) ?: emptyMap())
+            .entries.take(200)
+            .associate {
+                sanitizeDisplayText(it.key, 200) to sanitizeDisplayText(it.value, 8_000)
+            }
         set(value) = save("vault", vaultSer, value)
 
     /** Custom system prompt; null means: use the built-in default. */
     var systemPrompt: String?
-        get() = prefs.getString("system_prompt", null)
+        get() = readString("system_prompt", null)
         set(value) {
-            prefs.edit().putString("system_prompt", value).apply()
+            writeString("system_prompt", value)
         }
 
     /** Model used for the current run only (team roles). Never saved. */
     var aliasOverride: String? = null
 
     var activeAlias: String?
-        get() = aliasOverride ?: prefs.getString("active", null) ?: aliases.firstOrNull()?.name
+        get() = aliasOverride?.let { sanitizeDisplayText(it, 200) }
+            ?: readString("active", null)?.let { sanitizeDisplayText(it, 200) }
+            ?: aliases.firstOrNull()?.name
         set(value) {
-            prefs.edit().putString("active", value).apply()
+            writeString("active", value)
         }
 
     // ---------------------------------------------------------------- agent team
 
     /** single, or team (planner + executor + checker). */
     var teamMode: String
-        get() = prefs.getString("team_mode", "single") ?: "single"
+        get() = readString("team_mode", "single") ?: "single"
         set(value) {
-            prefs.edit().putString("team_mode", value).apply()
+            writeString("team_mode", value)
         }
 
     /** How many times the checker may send the executor back to fix problems. */
     var maxFixRounds: Int
-        get() = prefs.getInt("fix_rounds", 1)
+        get() = runCatching { prefs.getInt("fix_rounds", 1) }.getOrElse { 1 }
         set(value) {
-            prefs.edit().putInt("fix_rounds", value).apply()
+            runCatching { prefs.edit().putInt("fix_rounds", value).apply() }.onFailure { DebugLog.e("Store", "Could not save settings", it) }
         }
 
     /** Model alias per role; empty means: the active model. */
     var plannerAlias: String
-        get() = prefs.getString("planner_alias", "") ?: ""
+        get() = readString("planner_alias", "") ?: ""
         set(value) {
-            prefs.edit().putString("planner_alias", value).apply()
+            writeString("planner_alias", value)
         }
 
     var executorAlias: String
-        get() = prefs.getString("executor_alias", "") ?: ""
+        get() = readString("executor_alias", "") ?: ""
         set(value) {
-            prefs.edit().putString("executor_alias", value).apply()
+            writeString("executor_alias", value)
         }
 
     var checkerAlias: String
-        get() = prefs.getString("checker_alias", "") ?: ""
+        get() = readString("checker_alias", "") ?: ""
         set(value) {
-            prefs.edit().putString("checker_alias", value).apply()
+            writeString("checker_alias", value)
         }
 
     /** Role instructions; null means: the built-in default. */
     var plannerPrompt: String?
-        get() = prefs.getString("planner_prompt", null)
+        get() = readString("planner_prompt", null)
         set(value) {
-            prefs.edit().putString("planner_prompt", value).apply()
+            writeString("planner_prompt", value)
         }
 
     var executorPrompt: String?
-        get() = prefs.getString("executor_prompt", null)
+        get() = readString("executor_prompt", null)
         set(value) {
-            prefs.edit().putString("executor_prompt", value).apply()
+            writeString("executor_prompt", value)
         }
 
     var checkerPrompt: String?
-        get() = prefs.getString("checker_prompt", null)
+        get() = readString("checker_prompt", null)
         set(value) {
-            prefs.edit().putString("checker_prompt", value).apply()
+            writeString("checker_prompt", value)
         }
 
     // ---------------------------------------------------------------- browser settings
 
     /** Empty means: show the built-in start page. */
     var homepage: String
-        get() = prefs.getString("homepage", "") ?: ""
+        get() = readString("homepage", "") ?: ""
         set(value) {
-            prefs.edit().putString("homepage", value).apply()
+            writeString("homepage", value)
         }
 
     /** Last search mode chosen for Ask AI on videos and PDFs: auto, text or vector. */
     var ragMode: String
-        get() = prefs.getString("rag_mode", "auto") ?: "auto"
+        get() = readString("rag_mode", "auto") ?: "auto"
         set(value) {
-            prefs.edit().putString("rag_mode", value).apply()
+            writeString("rag_mode", value)
         }
 
     /** A key of SEARCH_ENGINES, or "custom". */
     var searchEngine: String
-        get() = prefs.getString("search_engine", "duckduckgo") ?: "duckduckgo"
+        get() = readString("search_engine", "duckduckgo") ?: "duckduckgo"
         set(value) {
-            prefs.edit().putString("search_engine", value).apply()
+            writeString("search_engine", value)
         }
 
     var customSearchUrl: String
-        get() = prefs.getString("custom_search", "") ?: ""
+        get() = readString("custom_search", "") ?: ""
         set(value) {
-            prefs.edit().putString("custom_search", value).apply()
+            writeString("custom_search", value)
         }
 
     /** system, light or dark. */
     var themeMode: String
-        get() = prefs.getString("theme", "system") ?: "system"
+        get() = readString("theme", "system") ?: "system"
         set(value) {
-            prefs.edit().putString("theme", value).apply()
+            writeString("theme", value)
         }
 
     /** A key of ACCENTS. */
     var accent: String
-        get() = prefs.getString("accent", "orange") ?: "orange"
+        get() = readString("accent", "orange") ?: "orange"
         set(value) {
-            prefs.edit().putString("accent", value).apply()
+            writeString("accent", value)
         }
 
     var shortcuts: List<Shortcut>
@@ -222,11 +232,42 @@ class Store(context: Context) : McpTokenStore {
         return SEARCH_ENGINES.firstOrNull { it.key == searchEngine }?.template ?: SEARCH_ENGINES[0].template
     }
 
-    private fun <T> load(key: String, ser: KSerializer<T>): T? =
-        prefs.getString(key, null)?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
+    private fun readString(key: String, fallback: String?): String? =
+        try {
+            prefs.getString(key, fallback)
+        } catch (e: Throwable) {
+            DebugLog.e("Store", "Could not read encrypted setting " + key, e)
+            fallback
+        }
+
+    private fun writeString(key: String, value: String?) {
+        try {
+            val editor = prefs.edit()
+            if (value == null) editor.remove(key) else editor.putString(key, value)
+            editor.apply()
+        } catch (e: Throwable) {
+            DebugLog.e("Store", "Could not save encrypted setting " + key, e)
+        }
+    }
+
+    private fun <T> load(key: String, ser: KSerializer<T>): T? {
+        val raw = readString(key, null) ?: return null
+        return try {
+            json.decodeFromString(ser, raw)
+        } catch (e: Throwable) {
+            DebugLog.e("Store", "Could not decode saved " + key, e)
+            null
+        }
+    }
 
     private fun <T> save(key: String, ser: KSerializer<T>, value: T) {
-        prefs.edit().putString(key, json.encodeToString(ser, value)).apply()
+        val encoded = try {
+            json.encodeToString(ser, value)
+        } catch (e: Throwable) {
+            DebugLog.e("Store", "Could not encode " + key, e)
+            return
+        }
+        writeString(key, encoded)
     }
 
     private fun defaultShortcuts() = listOf(

@@ -52,7 +52,7 @@ internal fun PrivateLockScreen(
             Modifier
                 .fillMaxSize()
                 .background(cs.background)
-                .pointerInput(Unit) { detectTapGestures { } },
+                .blockPointerLeaks(),
             contentAlignment = Alignment.Center,
         ) {
             Column(

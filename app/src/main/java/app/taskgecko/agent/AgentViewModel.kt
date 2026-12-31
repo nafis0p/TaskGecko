@@ -24,6 +24,7 @@ import app.taskgecko.data.McpServer
 import app.taskgecko.data.McpTokenStatus
 import app.taskgecko.data.resolvedHeaders
 import app.taskgecko.data.ModelAlias
+import app.taskgecko.data.friendlyNetworkError
 import app.taskgecko.data.Provider
 import app.taskgecko.data.Shortcut
 import app.taskgecko.data.Store
@@ -226,8 +227,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     }
 
     /** Searches the MCP Registry for remote Streamable HTTP connectors. */
-    suspend fun searchMcpConnectors(query: String): List<McpRegistryServer> =
-        McpRegistry.search(mcpRegistryHttp, query)
+    suspend fun searchMcpConnectors(query: String): List<McpRegistryServer> {
+        DebugLog.i("MCP", "Searching registry (query length=" + query.trim().length + ")")
+        return McpRegistry.search(mcpRegistryHttp, query)
+    }
 
     /** Imports a server manifest from a registry URL not listed in the registry search. */
     suspend fun importMcpRegistryUrl(url: String): McpRegistryServer =
@@ -334,8 +337,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
                 testMcp()
             } catch (e: CancellationException) {
                 mcpOauthMessage = "Sign-in cancelled."
-            } catch (e: Exception) {
-                mcpOauthMessage = "Sign-in failed: " + (e.message ?: e.javaClass.simpleName)
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "OAuth sign-in failed", e)
+                mcpOauthMessage = "Sign-in failed: " +
+                    friendlyNetworkError(e, "Please try again.", "the sign-in service")
                 refreshMcpAuthState()
                 mcpRevision++
             } finally {
@@ -892,24 +897,31 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
     fun testMcp() {
         viewModelScope.launch {
             mcpStatus = "Connecting..."
-            val lines = ArrayList<String>()
-            val errors = LinkedHashMap<String, String>()
-            val info = LinkedHashMap<String, McpConnectionInfo>()
-            val servers = store.mcpServers.filter { it.enabled }
-            val entries = hub.load(servers, verbose = true, errors = errors, info = info) { lines.add(it) }
-            val byServer = entries.groupBy { it.serverId }
-            mcpTools = servers.associate { s -> s.id to (byServer[s.id]?.map { it.tool } ?: emptyList()) }
-            mcpErrors = errors
-            val now = System.currentTimeMillis()
-            val checked = servers.map { it.id }.toSet()
-            if (checked.isNotEmpty()) {
-                store.mcpServers = store.mcpServers.map { s ->
-                    if (s.id !in checked) s else applyCheckResult(s, now, info[s.id], errors[s.id])
+            try {
+                val lines = ArrayList<String>()
+                val errors = LinkedHashMap<String, String>()
+                val info = LinkedHashMap<String, McpConnectionInfo>()
+                val servers = store.mcpServers.filter { it.enabled }
+                val entries = hub.load(servers, verbose = true, errors = errors, info = info) { lines.add(it) }
+                val byServer = entries.groupBy { it.serverId }
+                mcpTools = servers.associate { s -> s.id to (byServer[s.id]?.map { it.tool } ?: emptyList()) }
+                mcpErrors = errors
+                val now = System.currentTimeMillis()
+                val checked = servers.map { it.id }.toSet()
+                if (checked.isNotEmpty()) {
+                    store.mcpServers = store.mcpServers.map { s ->
+                        if (s.id !in checked) s else applyCheckResult(s, now, info[s.id], errors[s.id])
+                    }
                 }
+                refreshMcpAuthState()
+                mcpRevision++
+                mcpStatus = if (lines.isEmpty()) "No enabled servers." else lines.joinToString("\n")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Connection test failed", e)
+                mcpStatus = friendlyNetworkError(e, "Connection test failed.", "the connector")
             }
-            refreshMcpAuthState()
-            mcpRevision++
-            mcpStatus = if (lines.isEmpty()) "No enabled servers." else lines.joinToString("\n")
         }
     }
 
@@ -941,8 +953,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app), AgentUi {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                mcpErrors = mcpErrors + (serverId to (e.message ?: e.javaClass.simpleName))
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Health check failed", e)
+                mcpErrors = mcpErrors + (serverId to friendlyNetworkError(e, "Health check failed.", "the server"))
                 mcpStatus = "Health check failed for " + server.name + "."
                 mcpRevision++
             } finally {

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.taskgecko.agent.Kind
 import app.taskgecko.agent.LogEntry
+import app.taskgecko.data.sanitizeDisplayText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -62,7 +63,13 @@ internal fun groupEntries(entries: List<LogEntry>): List<ChatItem> {
     val out = ArrayList<ChatItem>()
     var current: ArrayList<LogEntry>? = null
     var currentStart = 0
-    for ((idx, e) in entries.withIndex()) {
+    for ((idx, raw) in entries.withIndex()) {
+        val e = raw.copy(
+            text = sanitizeDisplayText(raw.text, 200_000),
+            detail = raw.detail?.let { sanitizeDisplayText(it, 50_000) },
+            route = raw.route?.let { sanitizeDisplayText(it, 300) },
+            attempts = raw.attempts.take(20).map { sanitizeDisplayText(it, 300) },
+        )
         if (e.kind == Kind.TOOL || e.kind == Kind.INFO) {
             val list = current ?: ArrayList<LogEntry>().also {
                 current = it
@@ -167,7 +174,7 @@ private fun prettyJsonOrRaw(raw: String): String {
 }
 
 private fun formatTimestamp(time: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(time))
+    runCatching { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(time)) }.getOrDefault("")
 
 /** Collapsible list of what the agent did, with per-step status and readable tool details. */
 @Composable

@@ -34,6 +34,8 @@ import app.taskgecko.agent.Kind
 import app.taskgecko.agent.LogEntry
 import app.taskgecko.agent.PdfHub
 import app.taskgecko.agent.VideoHub
+import app.taskgecko.data.DebugLog
+import app.taskgecko.data.sanitizeDisplayText
 
 private enum class AiSheet { HISTORY, PROJECTS, MEMORY }
 
@@ -49,6 +51,7 @@ internal fun AiPanel(
     onInitialInputConsumed: () -> Unit = {},
 ) {
     var input by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { DebugLog.i("AI", "Panel opened (entries=" + vm.entries.size + ")") }
     // A starter prompt from the home screen widget is put in the input ready to edit and send.
     LaunchedEffect(initialInput) {
         if (!initialInput.isNullOrBlank()) {
@@ -87,15 +90,18 @@ internal fun AiPanel(
             val count = groups.size + (if (vm.streaming) 1 else 0)
             if (count > 0) {
                 // The trailing Retry item is at index count, so this keeps the newest streamed
-                // lines in view as the reply grows.
-                if (vm.streaming) listState.scrollToItem(count)
-                else listState.animateScrollToItem(count)
+                // lines in view as the reply grows. A layout change can briefly make the index
+                // invalid, so a failed scroll is ignored instead of closing the panel.
+                runCatching {
+                    if (vm.streaming) listState.scrollToItem(count)
+                    else listState.animateScrollToItem(count)
+                }
             }
         }
     }
 
     Surface(
-        modifier = modifier,
+        modifier = modifier.blockPointerLeaks(),
         shape = if (atBottom) {
             RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         } else {
@@ -123,7 +129,7 @@ internal fun AiPanel(
             Box(
                 Modifier
                     .matchParentSize()
-                    .pointerInput(Unit) { detectTapGestures { } },
+                    .blockPointerLeaks(),
             )
             Column(Modifier.fillMaxSize()) {
                 if (atBottom) AiPanelResizeGrip(atBottom, onResize)
@@ -414,8 +420,8 @@ internal fun AiPanel(
                             if (vm.streaming) {
                                 item(key = "streaming-reply") {
                                     StreamingReply(
-                                        vm.streamingReasoning,
-                                        vm.streamingText,
+                                        sanitizeDisplayText(vm.streamingReasoning, 200_000),
+                                        sanitizeDisplayText(vm.streamingText, 200_000),
                                         vm.paused,
                                         vm.deepThinkOn,
                                     )

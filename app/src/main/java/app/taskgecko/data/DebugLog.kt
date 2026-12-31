@@ -96,18 +96,37 @@ object DebugLog {
         }
     }
 
-    private fun recordLocked(level: String, tag: String, message: String, error: Throwable? = null) {
+    private fun formatLine(level: String, tag: String, message: String, error: Throwable?): String {
         val stamp = format.format(Date())
         val cleanMessage = message.replace('\n', ' ').take(4000)
-        val line = buildString {
+        return buildString {
             append(stamp).append(' ').append(level).append('/').append(tag).append(": ").append(cleanMessage)
             if (error != null) {
                 val trace = Log.getStackTraceString(error).trim().take(MAX_STACK_CHARS)
                 if (trace.isNotEmpty()) append("\n").append(trace)
             }
         }
+    }
+
+    private fun recordLocked(level: String, tag: String, message: String, error: Throwable? = null) {
+        val line = formatLine(level, tag, message, error)
         appendToMemory(line)
         appendToFileAsync(line + "\n")
+    }
+
+    /**
+     * Records a fatal crash synchronously so the entry is on disk before the process ends. Only
+     * writes when the user already turned debug logging on.
+     */
+    fun crash(tag: String, message: String, error: Throwable?) {
+        val line = synchronized(lock) {
+            if (!enabled) return
+            val l = formatLine("E", tag, message, error)
+            appendToMemory(l)
+            l
+        }
+        val file = logFile() ?: return
+        runCatching { file.appendText(line + "\n") }
     }
 
     private fun appendToMemory(line: String) {

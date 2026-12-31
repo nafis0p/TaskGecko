@@ -68,10 +68,28 @@ class MemoryStore(context: Context) {
     var data by mutableStateOf(load())
         private set
 
-    private fun load(): MemoryData =
-        runCatching {
+    private fun load(): MemoryData {
+        val raw = runCatching {
             json.decodeFromString(MemoryData.serializer(), file.readText())
-        }.getOrDefault(MemoryData())
+        }.getOrDefault(MemoryData()).sanitized()
+        val projectIds = HashSet<String>()
+        val projects = raw.projects.mapNotNull { p ->
+            val id = p.id.ifBlank { UUID.randomUUID().toString() }
+            if (!projectIds.add(id)) return@mapNotNull null
+            val seen = HashSet<String>()
+            val memory = p.memory.mapNotNull { m ->
+                val mid = m.id.ifBlank { UUID.randomUUID().toString() }
+                if (seen.add(mid)) m.copy(id = mid) else null
+            }
+            p.copy(id = id, memory = memory)
+        }
+        val seenGlobal = HashSet<String>()
+        val global = raw.global.mapNotNull { m ->
+            val mid = m.id.ifBlank { UUID.randomUUID().toString() }
+            if (seenGlobal.add(mid)) m.copy(id = mid) else null
+        }
+        return raw.copy(global = global, projects = projects)
+    }
 
     private fun update(transform: (MemoryData) -> MemoryData) {
         val snapshot = transform(data)

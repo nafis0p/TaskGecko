@@ -33,8 +33,11 @@ object IconCache {
     private val cache = HashMap<String, Bitmap?>()
 
     fun get(context: Context, name: String, px: Int): Bitmap? {
+        if (px <= 0 || name.isBlank()) return null
         val key = name + "@" + px
-        if (cache.containsKey(key)) return cache[key]
+        synchronized(cache) {
+            if (cache.containsKey(key)) return cache[key]
+        }
         val bitmap = try {
             val svg = SVG.getFromAsset(context.assets, "icons/" + name + ".svg")
 
@@ -48,10 +51,13 @@ object IconCache {
             val b = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
             Canvas(b).drawPicture(picture)
             b
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // A broken or unsupported SVG must only hide that icon, never close the screen.
             null
         }
-        cache[key] = bitmap
+        synchronized(cache) {
+            runCatching { cache[key] = bitmap }
+        }
         return bitmap
     }
 }

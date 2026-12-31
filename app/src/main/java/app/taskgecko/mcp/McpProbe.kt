@@ -1,7 +1,11 @@
 package app.taskgecko.mcp
 
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.McpServer
+import app.taskgecko.data.friendlyNetworkError
 import app.taskgecko.data.resolvedHeaders
+import app.taskgecko.data.sanitizeDisplayText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -133,10 +137,11 @@ object McpProbe {
                             headers.filterKeys { !it.equals("Authorization", ignoreCase = true) },
                         )
                     } catch (e: McpOAuthException) {
-                        discoveryError = e.message ?: "OAuth metadata request failed"
+                        discoveryError = sanitizeDisplayText(e.message ?: "OAuth metadata request failed", 160)
                         null
                     } catch (e: IOException) {
-                        discoveryError = "network error: " + (e.message ?: e.javaClass.simpleName)
+                        DebugLog.w("McpProbe", "OAuth metadata request failed", e)
+                        discoveryError = friendlyNetworkError(e, "OAuth metadata request failed", "the OAuth server")
                         null
                     }
                     if (discovery != null) {
@@ -202,8 +207,20 @@ object McpProbe {
                     httpStatus = status,
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
-            McpProbeResult(McpProbeKind.ERROR, "Couldn't connect: " + (e.message ?: e.javaClass.simpleName))
+            DebugLog.w("McpProbe", "Connection check failed", e)
+            McpProbeResult(
+                McpProbeKind.ERROR,
+                friendlyNetworkError(e, "Connection check failed.", "the server"),
+            )
+        } catch (e: Exception) {
+            DebugLog.w("McpProbe", "Connection check failed", e)
+            McpProbeResult(
+                McpProbeKind.ERROR,
+                friendlyNetworkError(e, "Connection check failed.", "the server"),
+            )
         }
     }
 

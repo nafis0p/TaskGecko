@@ -42,11 +42,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.taskgecko.agent.AgentViewModel
+import app.taskgecko.data.DebugLog
 import app.taskgecko.data.McpHeaderEntry
 import app.taskgecko.data.McpServer
 import app.taskgecko.data.McpTokenStatus
 import app.taskgecko.data.ToolPolicy
+import app.taskgecko.data.friendlyNetworkError
 import app.taskgecko.data.headerEntries
+import app.taskgecko.data.sanitizeDisplayText
+import app.taskgecko.data.sanitized
 import app.taskgecko.data.unresolvedHeaderVariables
 import app.taskgecko.data.withHeaderEntries
 import app.taskgecko.mcp.McpHttp
@@ -103,7 +107,25 @@ private fun policyLabel(policy: String): String = when (policy) {
 }
 
 private fun formatCheckTime(ms: Long): String =
-    if (ms <= 0L) "" else DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+    if (ms <= 0L) "" else runCatching {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+    }.getOrDefault("")
+
+private fun loadMcpServers(vm: AgentViewModel): List<McpServer> =
+    try {
+        vm.store.mcpServers
+    } catch (e: Throwable) {
+        DebugLog.e("MCP", "Could not read saved connectors", e)
+        emptyList()
+    }
+
+private fun loadVault(vm: AgentViewModel): Map<String, String> =
+    try {
+        vm.store.vault
+    } catch (e: Throwable) {
+        DebugLog.e("MCP", "Could not read personal data", e)
+        emptyMap()
+    }
 
 private fun tokenStatusLabel(status: McpTokenStatus?, manualAuth: Boolean): String {
     if (status?.signedIn == true) {
@@ -160,6 +182,8 @@ private fun McpToolAccordion(
     var open by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val disabled = policy == ToolPolicy.DISABLED
+    val safeName = sanitizeDisplayText(name, 300)
+    val safeDescription = sanitizeDisplayText(description, 4_000)
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -169,7 +193,7 @@ private fun McpToolAccordion(
         ) {
             TextButton(onClick = { open = !open }, modifier = Modifier.weight(1f)) {
                 Text(
-                    name,
+                    safeName,
                     style = MaterialTheme.typography.titleSmall,
                     color = cs.primary,
                     maxLines = 1,
@@ -200,8 +224,8 @@ private fun McpToolAccordion(
                 Modifier.padding(start = 8.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (description.isNotBlank()) {
-                    Text(description, style = MaterialTheme.typography.bodySmall)
+                if (safeDescription.isNotBlank()) {
+                    Text(safeDescription, style = MaterialTheme.typography.bodySmall)
                 }
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -299,13 +323,13 @@ private fun ServerToolsSection(
             Text("No tools were found.", style = MaterialTheme.typography.bodySmall)
         } else if (shown.isEmpty()) {
             Text(
-                "No tools match \"" + query.trim() + "\".",
+                "No tools match \"" + sanitizeDisplayText(query.trim(), 200) + "\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        for (t in shown) {
-            key(t.name) {
+        for ((index, t) in shown.withIndex()) {
+            key(index.toString() + ":" + t.name) {
                 McpToolAccordion(
                     name = t.name,
                     description = t.description,
@@ -391,7 +415,8 @@ private fun HeaderRowsEditor(
 
 @Composable
 internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
-    var servers by remember { mutableStateOf(vm.store.mcpServers) }
+    var servers by remember { mutableStateOf(loadMcpServers(vm)) }
+    val vault = remember { loadVault(vm) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<McpRegistryServer>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -401,12 +426,18 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
 
+    LaunchedEffect(Unit) {
+        DebugLog.i("MCP", "Screen opened (servers=" + servers.size + ")")
+    }
+
     LaunchedEffect(vm.mcpRevision) {
-        servers = vm.store.mcpServers
+        servers = loadMcpServers(vm)
     }
 
     fun persist() {
-        val clean = servers.filter { it.name.isNotBlank() && it.url.isNotBlank() }
+        val clean = servers
+            .filter { it.name.isNotBlank() && it.url.isNotBlank() }
+            .map { it.sanitized() }
         servers = clean
         vm.setMcpServers(clean)
     }
@@ -436,21 +467,28 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
         }
         scope.launch {
             searching = true
+            DebugLog.i("MCP", "Registry search started (query length=" + clean.length + ")")
             try {
                 val found = vm.searchMcpConnectors(clean)
                 results = found
                 searched = true
+                DebugLog.i("MCP", "Registry search returned " + found.size + " result(s)")
                 if (found.isEmpty()) {
-                    searchError = "No remote connectors found for \"$clean\". Try another name, or add a custom connector."
+                    searchError = "No remote connectors found for \"" +
+                        sanitizeDisplayText(clean, 80) + "\". Try another name, or add a custom connector."
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // A linkage or engine error while searching should show a message, not close the app.
+                // A linkage or engine error while searching should show a friendly message, not close the app.
+                DebugLog.e("MCP", "Registry search failed", e)
                 results = emptyList()
                 searched = true
-                searchError = e.message?.takeIf { it.isNotBlank() }
-                    ?: "Search failed. Check your connection and try again."
+                searchError = friendlyNetworkError(
+                    e,
+                    "Search failed. Check your connection and try again.",
+                    "the MCP Registry",
+                )
             } finally {
                 searching = false
             }
@@ -513,7 +551,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                     }
                 }
                 if (searchError.isNotBlank()) {
-                    SettingsNote(searchError, isError = true)
+                    SettingsNote(sanitizeDisplayText(searchError, 500), isError = true)
                 }
                 if (results.isNotEmpty()) {
                     HorizontalDivider()
@@ -522,53 +560,62 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    for (server in results) {
+                    for ((resultIndex, server) in results.withIndex()) {
                         val remote = server.remotes.firstOrNull()
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = cs.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.Top) {
-                                    Column(Modifier.weight(1f)) {
+                        val resultTitle = sanitizeDisplayText(
+                            server.title.ifBlank { server.registryName.substringAfterLast('/') },
+                            300,
+                        )
+                        val resultRegistry = sanitizeDisplayText(server.registryName, 300)
+                        val resultVersion = sanitizeDisplayText(server.version, 80)
+                        val resultDescription = sanitizeDisplayText(server.description, 2_000)
+                        key("result-" + resultIndex) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                resultTitle,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                resultRegistry + if (resultVersion.isNotBlank()) " \u00b7 v" + resultVersion else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        TextButton(onClick = { addTarget = AddTarget.Registry(server) }) {
+                                            AppIcon("new_tab", size = 16.dp, fallback = "+")
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Add")
+                                        }
+                                    }
+                                    if (resultDescription.isNotBlank()) {
                                         Text(
-                                            server.title.ifBlank { server.registryName.substringAfterLast('/') },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
+                                            resultDescription,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                    if (remote != null) {
                                         Text(
-                                            server.registryName + if (server.version.isNotBlank()) " \u00b7 v" + server.version else "",
+                                            "Remote \u00b7 " + sanitizeDisplayText(McpHttp.hostOf(remote.url), 200) +
+                                                if (server.remotes.size > 1) " \u00b7 " + server.remotes.size + " endpoints" else "",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            color = cs.primary,
                                         )
                                     }
-                                    Spacer(Modifier.width(6.dp))
-                                    TextButton(onClick = { addTarget = AddTarget.Registry(server) }) {
-                                        AppIcon("new_tab", size = 16.dp, fallback = "+")
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Add")
-                                    }
-                                }
-                                if (server.description.isNotBlank()) {
-                                    Text(
-                                        server.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (remote != null) {
-                                    Text(
-                                        "Remote \u00b7 " + McpHttp.hostOf(remote.url) +
-                                            if (server.remotes.size > 1) " \u00b7 " + server.remotes.size + " endpoints" else "",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.primary,
-                                    )
                                 }
                             }
                         }
@@ -600,14 +647,17 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                vm.mcpOauthMessage.ifBlank { "Waiting for sign-in in the browser tab..." },
+                                sanitizeDisplayText(
+                                    vm.mcpOauthMessage.ifBlank { "Waiting for sign-in in the browser tab..." },
+                                    500,
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             TextButton(onClick = { vm.cancelMcpOAuth() }) { Text("Cancel sign-in") }
                         }
                     }
                 } else if (vm.mcpOauthMessage.isNotBlank()) {
-                    SettingsNote(vm.mcpOauthMessage)
+                    SettingsNote(sanitizeDisplayText(vm.mcpOauthMessage, 500))
                 }
                 if (servers.isEmpty()) {
                     Text(
@@ -616,9 +666,12 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                         color = cs.onSurfaceVariant,
                     )
                 }
-                for (s in servers) {
-                    key(s.id) {
-                        var headerRows by remember(s.id) { mutableStateOf(s.headerEntries()) }
+                for ((serverIndex, s) in servers.withIndex()) {
+                    key(serverIndex.toString() + ":" + s.id) {
+                        var headerRows by remember(s.id, serverIndex) { mutableStateOf(s.headerEntries()) }
+                        val safeName = sanitizeDisplayText(s.name, 300)
+                        val safeRegistryName = sanitizeDisplayText(s.registryName, 300)
+                        val safeDescription = sanitizeDisplayText(s.description, 2_000)
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = cs.surfaceContainerHigh,
@@ -628,15 +681,15 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            s.name.ifBlank { "New connector" },
+                                            safeName.ifBlank { "New connector" },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (s.registryName.isNotBlank()) {
+                                        if (safeRegistryName.isNotBlank()) {
                                             Text(
-                                                s.registryName,
+                                                safeRegistryName,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = cs.onSurfaceVariant,
                                                 maxLines = 1,
@@ -658,9 +711,9 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                         }
                                     }
                                 }
-                                if (s.description.isNotBlank()) {
+                                if (safeDescription.isNotBlank()) {
                                     Text(
-                                        s.description,
+                                        safeDescription,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = cs.onSurfaceVariant,
                                         maxLines = 3,
@@ -679,12 +732,14 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                     servers = servers.map { if (it.id == s.id) updated else it }
                                 }
                                 val missingHeaderVars = headerRows
-                                    .flatMap { unresolvedHeaderVariables(it.value, vm.store.vault) }
+                                    .flatMap { unresolvedHeaderVariables(it.value, vault) }
                                     .distinct()
                                 if (missingHeaderVars.isNotEmpty()) {
                                     Text(
                                         "Missing personal-data placeholder value(s): " +
-                                            missingHeaderVars.joinToString(", ") { "\${" + it + "}" } +
+                                            missingHeaderVars.take(10).joinToString(", ") {
+                                                "\${" + sanitizeDisplayText(it, 80) + "}"
+                                            } +
                                             ". Add them under Settings > AI settings > Personal data, or the header " +
                                             "will be sent with the placeholder text unchanged.",
                                         style = MaterialTheme.typography.labelSmall,
@@ -715,11 +770,12 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                 val signedIn = s.id in vm.mcpSignedInIds
                                 val busy = vm.mcpOauthBusy == s.id
                                 val err = vm.mcpErrors[s.id]
-                                val effectiveErr = err ?: if (s.lastCheckedAt > 0L && !s.lastCheckOk) {
+                                val rawErr = err ?: if (s.lastCheckedAt > 0L && !s.lastCheckOk) {
                                     s.lastCheckNote.ifBlank { "Last health check failed." }
                                 } else {
                                     null
                                 }
+                                val effectiveErr = rawErr?.let { sanitizeDisplayText(it, 600) }
                                 val manualAuth = s.headerEntries().any {
                                     it.name.equals("Authorization", ignoreCase = true) && it.value.isNotBlank()
                                 }
@@ -758,7 +814,9 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                         "Last check: " + if (s.lastCheckedAt > 0L) {
                                             formatCheckTime(s.lastCheckedAt) + " \u00b7 " +
                                                 (if (s.lastCheckOk) "OK" else "Failed") +
-                                                (if (s.lastCheckNote.isNotBlank()) " \u00b7 " + s.lastCheckNote.take(100) else "")
+                                                (if (s.lastCheckNote.isNotBlank()) {
+                                                    " \u00b7 " + sanitizeDisplayText(s.lastCheckNote, 100)
+                                                } else "")
                                         } else {
                                             "not checked yet"
                                         },
@@ -766,8 +824,12 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                                         color = cs.onSurfaceVariant,
                                     )
                                     val protocolText = listOf(
-                                        s.serverInfo.takeIf { it.isNotBlank() },
-                                        if (s.protocolVersion.isNotBlank()) "MCP protocol " + s.protocolVersion else null,
+                                        sanitizeDisplayText(s.serverInfo, 200).takeIf { it.isNotBlank() },
+                                        if (s.protocolVersion.isNotBlank()) {
+                                            "MCP protocol " + sanitizeDisplayText(s.protocolVersion, 80)
+                                        } else {
+                                            null
+                                        },
                                     ).filterNotNull().joinToString(" \u00b7 ")
                                     Text(
                                         "Server: " + protocolText.ifBlank { "not reported yet" },
@@ -861,7 +923,11 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                     Text("Save and test connection")
                 }
                 if (vm.mcpStatus.isNotBlank()) {
-                    Text(vm.mcpStatus, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(
+                        sanitizeDisplayText(vm.mcpStatus, 2_000),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -877,7 +943,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                 onDismiss = { addTarget = null },
                 onAdded = {
                     addTarget = null
-                    servers = vm.store.mcpServers
+                    servers = loadMcpServers(vm)
                 },
             )
             AddTarget.Custom -> CustomAddDialog(
@@ -887,7 +953,7 @@ internal fun McpScreen(vm: AgentViewModel, onOpenUrl: (String) -> Unit) {
                 onImported = { meta -> addTarget = AddTarget.Registry(meta) },
                 onAdded = {
                     addTarget = null
-                    servers = vm.store.mcpServers
+                    servers = loadMcpServers(vm)
                 },
             )
         }
@@ -923,18 +989,25 @@ private fun ProbeStatus(result: McpProbeResult) {
         ) {
             AppIcon(icon, size = 16.dp, tint = tint, fallback = fallback)
             Spacer(Modifier.width(8.dp))
-            Text(result.message, style = MaterialTheme.typography.bodySmall, color = tint)
+            Text(
+                sanitizeDisplayText(result.message, 600),
+                style = MaterialTheme.typography.bodySmall,
+                color = tint,
+            )
         }
     }
 }
 
 @Composable
 private fun RegistryInputField(field: McpInputField, value: String, onChange: (String) -> Unit) {
-    val label = field.label + if (!field.required && !field.secret) " (optional)" else ""
+    val label = sanitizeDisplayText(
+        field.label + if (!field.required && !field.secret) " (optional)" else "",
+        200,
+    )
     McpField(label, value, secret = field.secret, onChange = onChange)
     if (field.description.isNotBlank()) {
         Text(
-            field.description,
+            sanitizeDisplayText(field.description, 600),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -954,7 +1027,14 @@ private fun RegistryAddDialog(
     val cs = MaterialTheme.colorScheme
     var remoteIndex by remember(meta.registryName) { mutableIntStateOf(0) }
     val remote = meta.remotes.getOrElse(remoteIndex) { meta.remotes.first() }
-    val fields = remember(remote) { remote.inputFields() }
+    val fields = remember(remote) {
+        try {
+            remote.inputFields()
+        } catch (e: Throwable) {
+            DebugLog.e("MCP", "Could not read connector fields", e)
+            emptyList()
+        }
+    }
     var values by remember(remote) {
         mutableStateOf(fields.filter { it.defaultValue.isNotBlank() }.associate { it.key to it.defaultValue })
     }
@@ -988,8 +1068,12 @@ private fun RegistryAddDialog(
                 vm.probeMcpCandidate(candidate)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                McpProbeResult(McpProbeKind.ERROR, e.message ?: "Connection check failed.")
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Connection check failed", e)
+                McpProbeResult(
+                    McpProbeKind.ERROR,
+                    friendlyNetworkError(e, "Connection check failed.", "the server"),
+                )
             }
             probe = result
             if (result.kind == McpProbeKind.CREDENTIALS_REQUIRED && fields.isEmpty() &&
@@ -1002,7 +1086,13 @@ private fun RegistryAddDialog(
     }
 
     LaunchedEffect(remote) {
-        val (candidate, _) = build(allowMissing = true)
+        val candidate = try {
+            build(allowMissing = true).first
+        } catch (e: Throwable) {
+            DebugLog.e("MCP", "Could not build connector for check", e)
+            error = friendlyNetworkError(e, "Could not prepare the connection check.", "the connector")
+            null
+        }
         if (candidate != null) runProbe(candidate)
     }
 
@@ -1020,8 +1110,12 @@ private fun RegistryAddDialog(
                 vm.probeMcpCandidate(candidate)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                McpProbeResult(McpProbeKind.ERROR, e.message ?: "Connection check failed.")
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Connection check before adding failed", e)
+                McpProbeResult(
+                    McpProbeKind.ERROR,
+                    friendlyNetworkError(e, "Connection check failed.", "the server"),
+                )
             }
             probe = result
             checking = false
@@ -1048,19 +1142,30 @@ private fun RegistryAddDialog(
 
     AlertDialog(
         onDismissRequest = { if (!checking) onDismiss() },
-        title = { Text(meta.title.ifBlank { meta.registryName.substringAfterLast('/') }) },
+        title = {
+            Text(
+                sanitizeDisplayText(
+                    meta.title.ifBlank { meta.registryName.substringAfterLast('/') },
+                    300,
+                ),
+            )
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    meta.registryName + if (meta.version.isNotBlank()) " \u00b7 v" + meta.version else "",
+                    sanitizeDisplayText(meta.registryName, 300) +
+                        if (meta.version.isNotBlank()) " \u00b7 v" + sanitizeDisplayText(meta.version, 80) else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
                 )
                 if (meta.description.isNotBlank()) {
-                    Text(meta.description, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        sanitizeDisplayText(meta.description, 2_000),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (meta.remotes.size > 1) {
                     Text("Endpoint", style = MaterialTheme.typography.titleSmall)
@@ -1072,13 +1177,19 @@ private fun RegistryAddDialog(
                             FilterChip(
                                 selected = i == remoteIndex,
                                 onClick = { remoteIndex = i },
-                                label = { Text((i + 1).toString() + ". " + McpHttp.hostOf(meta.remotes[i].url)) },
+                                label = {
+                                    Text(
+                                        (i + 1).toString() + ". " +
+                                            sanitizeDisplayText(McpHttp.hostOf(meta.remotes[i].url), 200),
+                                    )
+                                },
                             )
                         }
                     }
                 }
                 Text(
-                    "Remote Streamable HTTP \u00b7 " + McpHttp.hostOf(remote.url),
+                    "Remote Streamable HTTP \u00b7 " +
+                        sanitizeDisplayText(McpHttp.hostOf(remote.url), 200),
                     style = MaterialTheme.typography.labelMedium,
                     color = cs.primary,
                 )
@@ -1124,7 +1235,11 @@ private fun RegistryAddDialog(
                 }
                 probe?.let { ProbeStatus(it) }
                 if (error.isNotBlank()) {
-                    Text(error, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    Text(
+                        sanitizeDisplayText(error, 500),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.error,
+                    )
                 }
                 SettingsHint(
                     "TaskGecko checks the connection before adding. OAuth opens a browser tab where you approve access; " +
@@ -1170,7 +1285,7 @@ private fun CustomAddDialog(
     var probe by remember { mutableStateOf<McpProbeResult?>(null) }
     var checking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val variables = vm.store.vault
+    val variables = remember { loadVault(vm) }
 
     fun buildCandidate(requireName: Boolean): Pair<McpServer?, String> {
         if (requireName && name.trim().isEmpty()) return Pair(null, "Enter a name for this connector.")
@@ -1204,7 +1319,7 @@ private fun CustomAddDialog(
             name = name.trim().ifBlank { "Custom connector" },
             url = cleanUrl,
             enabled = true,
-        ).withHeaderEntries(cleanRows)
+        ).withHeaderEntries(cleanRows).sanitized()
         return Pair(server, "")
     }
 
@@ -1221,8 +1336,12 @@ private fun CustomAddDialog(
                 vm.probeMcpCandidate(candidate)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                McpProbeResult(McpProbeKind.ERROR, e.message ?: "Connection check failed.")
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Connection check failed", e)
+                McpProbeResult(
+                    McpProbeKind.ERROR,
+                    friendlyNetworkError(e, "Connection check failed.", "the server"),
+                )
             }
             checking = false
         }
@@ -1242,8 +1361,12 @@ private fun CustomAddDialog(
                 vm.probeMcpCandidate(candidate)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                McpProbeResult(McpProbeKind.ERROR, e.message ?: "Connection check failed.")
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Connection check before adding failed", e)
+                McpProbeResult(
+                    McpProbeKind.ERROR,
+                    friendlyNetworkError(e, "Connection check failed.", "the server"),
+                )
             }
             probe = result
             checking = false
@@ -1274,15 +1397,18 @@ private fun CustomAddDialog(
         importError = ""
         importing = true
         scope.launch {
+            DebugLog.i("MCP", "Registry URL import started")
             try {
                 val meta = vm.importMcpRegistryUrl(clean)
                 importing = false
+                DebugLog.i("MCP", "Registry URL import succeeded")
                 onImported(meta)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                DebugLog.e("MCP", "Registry URL import failed", e)
                 importing = false
-                importError = e.message ?: "Could not import from that URL."
+                importError = friendlyNetworkError(e, "Could not import from that URL.", "the registry URL")
             }
         }
     }
@@ -1312,7 +1438,11 @@ private fun CustomAddDialog(
                     Text(if (importing) "Importing..." else "Import from registry URL")
                 }
                 if (importError.isNotBlank()) {
-                    Text(importError, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    Text(
+                        sanitizeDisplayText(importError, 500),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.error,
+                    )
                 }
                 Text(
                     "Imports a server.json or registry entry that is not listed in search and opens its fields. " +
@@ -1344,7 +1474,11 @@ private fun CustomAddDialog(
                 }
                 probe?.let { ProbeStatus(it) }
                 if (error.isNotBlank()) {
-                    Text(error, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    Text(
+                        sanitizeDisplayText(error, 500),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.error,
+                    )
                 }
                 SettingsHint(
                     "The connection is checked before adding. Only HTTPS URLs are accepted, except HTTP on localhost for " +
