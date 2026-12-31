@@ -191,7 +191,7 @@ object DebugLog {
             appendLine("Device: $model")
             appendLine("Logging: " + if (enabled) "on" else "off")
             appendLine()
-            append(body.ifBlank { "(no log entries)" })
+            append(sanitizeDisplayText(body.ifBlank { "(no log entries)" }, MAX_CHARS * 2))
             if (body.isNotBlank() && !body.endsWith("\n")) appendLine()
         }
     }

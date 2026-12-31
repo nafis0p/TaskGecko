@@ -1,5 +1,8 @@
 package app.taskgecko.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
@@ -12,11 +15,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,8 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.taskgecko.data.AppPrefs
 import app.taskgecko.data.DebugLog
 import app.taskgecko.data.ReleaseInfo
@@ -119,6 +129,49 @@ internal fun AboutSettings(openUrl: (String) -> Unit, prefs: AppPrefs) {
     var checking by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<UpdateState?>(null) }
     var updateError by remember { mutableStateOf("") }
+    var showLogDialog by remember { mutableStateOf(false) }
+    var logSnapshot by remember { mutableStateOf("") }
+
+    fun logText(): String? {
+        if (!DebugLog.hasEntries()) {
+            Toast.makeText(
+                ctx,
+                "Turn on Debug log, reproduce the problem, then view the log.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return null
+        }
+        return DebugLog.exportText(ctx)
+    }
+
+    fun copyText(text: String) {
+        try {
+            val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("TaskGecko debug log", text))
+            Toast.makeText(ctx, "Debug log copied", Toast.LENGTH_SHORT).show()
+        } catch (e: Throwable) {
+            Toast.makeText(ctx, "Could not copy the debug log", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun copyLog() {
+        val text = logText() ?: return
+        copyText(text)
+    }
+
+    fun shareLog() {
+        val text = logText() ?: return
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "TaskGecko debug log")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            ctx.startActivity(Intent.createChooser(send, "Share debug log"))
+        } catch (e: Exception) {
+            Toast.makeText(ctx, "Could not share the debug log", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun checkForUpdate() {
         if (checking) return
@@ -191,34 +244,39 @@ internal fun AboutSettings(openUrl: (String) -> Unit, prefs: AppPrefs) {
             )
             SettingsDivider()
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val text = logText()
+                            if (text != null) {
+                                logSnapshot = text
+                                showLogDialog = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        AppIcon("eye", size = 18.dp, fallback = "\uD83D\uDC41")
+                        Spacer(Modifier.width(6.dp))
+                        Text("View log")
+                    }
+                    OutlinedButton(
+                        onClick = { copyLog() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        AppIcon("copy", size = 18.dp, fallback = "\u2398")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy log")
+                    }
+                }
                 OutlinedButton(
-                    onClick = {
-                        if (!DebugLog.hasEntries()) {
-                            Toast.makeText(
-                                ctx,
-                                "Turn on Debug log, reproduce the problem, then share it.",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        } else {
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "TaskGecko debug log")
-                                putExtra(Intent.EXTRA_TEXT, DebugLog.exportText(ctx))
-                            }
-                            try {
-                                ctx.startActivity(Intent.createChooser(send, "Share debug log"))
-                            } catch (e: Exception) {
-                                Toast.makeText(ctx, "Could not share the debug log", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
+                    onClick = { shareLog() },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     AppIcon("share", size = 18.dp, fallback = "\u2197")
                     Spacer(Modifier.width(6.dp))
                     Text("Share debug log")
                 }
-                SettingsHint("Turn on Debug log, reproduce the problem, then tap Share debug log.")
+                SettingsHint("Turn on Debug log, reproduce the problem, then view, copy or share the log.")
             }
         }
 
@@ -391,6 +449,43 @@ internal fun AboutSettings(openUrl: (String) -> Unit, prefs: AppPrefs) {
                 showChevron = true,
             ) { openUrl("https://github.com/$REPO") }
         }
+    }
+
+    if (showLogDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogDialog = false },
+            title = { Text("Debug log") },
+            text = {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "Select the text to copy, or tap Copy below. Share sends the same log.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SelectionContainer {
+                        Text(
+                            logSnapshot,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        copyText(logSnapshot)
+                        showLogDialog = false
+                    },
+                ) { Text("Copy") }
+            },
+            dismissButton = { TextButton(onClick = { showLogDialog = false }) { Text("Close") } },
+        )
     }
 }
 
