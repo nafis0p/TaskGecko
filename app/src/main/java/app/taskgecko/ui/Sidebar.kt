@@ -146,7 +146,6 @@ internal fun SideMenu(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var zoomOpen by remember { mutableStateOf(false) }
-    var translateOpen by remember { mutableStateOf(false) }
 
     // The list of extensions may have changed (for example one was added from the add-on site).
     LaunchedEffect(open) {
@@ -328,7 +327,8 @@ internal fun SideMenu(
                         hint = if (!browser.isHome && browser.current.translationActive) "On" else "",
                     ) {
                         onClose()
-                        translateOpen = true
+                        if (browser.translatePromptOpen) browser.closeTranslatePrompt()
+                        else browser.openTranslatePrompt()
                     }
                     val readablePage = !browser.isHome && browser.pageError == null
                     SideRow(
@@ -500,6 +500,5 @@ internal fun SideMenu(
         }
 
         if (zoomOpen) ZoomDialog(browser) { zoomOpen = false }
-        if (translateOpen) TranslateDialog(browser, vm.prefs) { translateOpen = false }
     }
 }

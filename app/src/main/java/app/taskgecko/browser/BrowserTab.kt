@@ -50,6 +50,9 @@ private const val MAX_PDF_CHECK_TRIES = 5
 private const val TRANSLATE_REQUEST_TIMEOUT_MS = 30_000L
 private const val TRANSLATE_BUSY_TIMEOUT_MS = 120_000L
 private const val RESTORE_PAGE_TIMEOUT_MS = 20_000L
+// How long a reload may fail to start any page load before the tab's Firefox process is assumed
+// to be stuck. Normal slow loads trigger onPageStart at once, so they never reach this timeout.
+private const val RELOAD_STUCK_MS = 12_000L
 private const val SNAPSHOT_WAIT_MS = 20_000L
 private const val SNAPSHOT_BRIDGE_WAIT_MS = 12_000L
 
@@ -253,6 +256,7 @@ class BrowserTab internal constructor(
     private var opened = false
     private var navigationSeq = 0
     private var pdfCheckSeq = 0
+    private var reloadWatch: Runnable? = null
 
     // A popup session is attached by Firefox itself, so it must not be opened a second time.
     private var openedByEngine = isPopup
@@ -452,7 +456,7 @@ class BrowserTab internal constructor(
                 }
 
                 // The process of the page crashed, or Android ended it to free memory: without a
-                // new session the page stays frozen for good.
+                // new session the page stays frozen for good. Both recover silently.
                 override fun onCrash(session: GeckoSession) {
                     DebugLog.w("BrowserTab", "Page process crashed")
                     owner.reviveTab(this@BrowserTab)
@@ -460,6 +464,7 @@ class BrowserTab internal constructor(
 
                 override fun onKill(session: GeckoSession) {
                     DebugLog.w("BrowserTab", "Page process was killed")
+                    // Android may reclaim a background page process to free memory.
                     owner.reviveTab(this@BrowserTab)
                 }
 
@@ -504,10 +509,12 @@ class BrowserTab internal constructor(
                     isPdf = false
                     setBackgroundPlayback(false)
                     resetTranslation()
+                    cancelReloadWatch()
                     navigationSeq++
                     pdfCheckSeq++
                     zoom = 1.0
                     lastLoadAt = System.currentTimeMillis()
+                    owner.closeTranslatePrompt()
                     this@BrowserTab.url = url
                     val newCookieSite = SitePermissions.siteOf(url)
                     if (newCookieSite != cookieSite) {
@@ -528,6 +535,7 @@ class BrowserTab internal constructor(
                     isLoading = false
                     progress = 100
                     lastLoadAt = System.currentTimeMillis()
+                    cancelReloadWatch()
                     if (success) {
                         clearIfCookiesBlocked(SitePermissions.siteOf(this@BrowserTab.url).ifBlank { cookieSite })
                         schedulePdfCheck(session)
@@ -920,7 +928,12 @@ class BrowserTab internal constructor(
             }
             val text = collected.optString("text")
             val src = if (from == "auto") "auto" else from
-            val detected = collected.optString("lang").ifBlank { translationDetected }
+            val reportedLang = collected.optString("lang").trim()
+            val detected = reportedLang.ifBlank { translationDetected }
+            if (reportedLang.isNotBlank()) {
+                translationDetected = reportedLang
+                if (from == "auto") translationFrom = reportedLang
+            }
             val translated = try {
                 OnlineTranslation.translate(
                     text,
@@ -1111,6 +1124,7 @@ class BrowserTab internal constructor(
         clearMedia()
         clearClosedSiteData()
         handler.removeCallbacksAndMessages(null)
+        reloadWatch = null
         if (opened) runCatching { session.close() }
         frames.clear()
         subFrames = emptyList()
@@ -1332,24 +1346,37 @@ class BrowserTab internal constructor(
         session.goForward()
     }
 
+    private fun cancelReloadWatch() {
+        reloadWatch?.let { handler.removeCallbacks(it) }
+        reloadWatch = null
+    }
+
     /**
      * Reloads the page. A load that has only just begun (for example a link that was just tapped)
-     * is not interrupted. If the reload does not make anything happen, the page process is stuck
-     * and a fresh session is started.
+     * is not interrupted. If the reload does not make anything happen at all (no page start, no
+     * page stop, no load progress), the page process is stuck and a fresh session is started.
      */
     fun reload() {
         val now = System.currentTimeMillis()
         if (loading && now - lastLoadAt < 2000) return
         pageError = null
+        cancelReloadWatch()
         navigationSeq++
+        val seq = navigationSeq
         val before = lastLoadAt
         session.reload()
-        handler.postDelayed(
-            {
-                if (opened && lastLoadAt == before) owner.reviveTab(this)
-            },
-            4000,
-        )
+        val watch = Runnable {
+            reloadWatch = null
+            // A normal load changes lastLoadAt and navigationSeq well before this check, so a
+            // slow page is never mistaken for a dead one. This only catches a reload that was
+            // ignored completely by a stuck content process.
+            if (opened && navigationSeq == seq && lastLoadAt == before) {
+                DebugLog.w("BrowserTab", "Reload made no progress; starting a fresh session")
+                owner.reviveTab(this)
+            }
+        }
+        reloadWatch = watch
+        handler.postDelayed(watch, RELOAD_STUCK_MS)
     }
 
     fun stop() {

@@ -1,16 +1,22 @@
 package app.taskgecko.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -19,6 +25,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,8 +52,17 @@ import java.util.Locale
 
 private const val ENGINE_CHECK_TIMEOUT_MS = 15_000L
 private const val LANGUAGE_LOAD_TIMEOUT_MS = 30_000L
+private const val PROVIDER_FIREFOX = OnlineTranslation.PROVIDER_ON_DEVICE
 
 private data class TranslateLanguage(val code: String, val label: String)
+
+private data class ServiceChoice(val id: String, val label: String)
+
+private val remoteFromLanguages: List<TranslateLanguage> =
+    OnlineTranslation.fromLanguages.map { TranslateLanguage(it.code, it.label) }
+
+private val remoteToLanguages: List<TranslateLanguage> =
+    OnlineTranslation.toLanguages.map { TranslateLanguage(it.code, it.label) }
 
 private fun findLanguage(list: List<TranslateLanguage>, code: String?): TranslateLanguage? {
     if (code.isNullOrBlank()) return null
@@ -57,39 +74,51 @@ private fun findLanguage(list: List<TranslateLanguage>, code: String?): Translat
 private fun languageName(list: List<TranslateLanguage>, code: String): String =
     findLanguage(list, code)?.label ?: code
 
+private fun validProvider(id: String?): String =
+    if (id == PROVIDER_FIREFOX || OnlineTranslation.providers.any { it.id == id }) {
+        id ?: OnlineTranslation.Provider.GOOGLE.id
+    } else {
+        OnlineTranslation.Provider.GOOGLE.id
+    }
+
+private fun serviceLabel(id: String): String =
+    if (id == PROVIDER_FIREFOX) "On-device (Firefox)" else OnlineTranslation.provider(id).label
+
 /**
- * Translate the page. Firefox Translations (Mozilla Bergamot) runs on the phone when supported;
- * on devices where its engine is unavailable (or the user chooses online translation), an explicit
- * remote service translates the visible page text only after the user taps Translate.
+ * Translation settings. Google is the default online service; Microsoft, MyMemory and Mozhi are
+ * also available without an API key, and on-device Firefox translation can still be picked here.
+ * When an online service is used, the page's visible text is sent only after the user taps
+ * Translate.
  */
 @Composable
 internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClose: () -> Unit) {
     val tab = browser.current
+    var providerId by remember { mutableStateOf(validProvider(prefs.translateProvider)) }
+    val online = providerId != PROVIDER_FIREFOX
+    val provider = OnlineTranslation.provider(providerId)
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf("") }
     var loadTry by remember { mutableStateOf(0) }
-    var online by remember { mutableStateOf(false) }
     var fromLanguages by remember { mutableStateOf<List<TranslateLanguage>>(emptyList()) }
     var toLanguages by remember { mutableStateOf<List<TranslateLanguage>>(emptyList()) }
     var fromCode by remember { mutableStateOf("") }
     var toCode by remember { mutableStateOf("") }
-    var providerId by remember { mutableStateOf(OnlineTranslation.provider(prefs.translateProvider).id) }
     var msKey by remember { mutableStateOf(prefs.translateMicrosoftKey) }
     var msRegion by remember { mutableStateOf(prefs.translateMicrosoftRegion) }
-    val provider = OnlineTranslation.provider(providerId)
 
-    fun useOnlineFallback() {
-        online = true
-        loading = false
+    // Online service languages are built in and show at once; only the on-device engine needs
+    // a check and a list of installed-supported languages from Firefox.
+    LaunchedEffect(providerId, loadTry) {
         loadError = ""
-        fromLanguages = OnlineTranslation.fromLanguages.map { TranslateLanguage(it.code, it.label) }
-        toLanguages = OnlineTranslation.toLanguages.map { TranslateLanguage(it.code, it.label) }
-    }
-
-    LaunchedEffect(loadTry) {
+        if (providerId != PROVIDER_FIREFOX) {
+            fromLanguages = remoteFromLanguages
+            toLanguages = remoteToLanguages
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
-        loadError = ""
-        online = false
+        fromLanguages = emptyList()
+        toLanguages = emptyList()
         val supported = try {
             TranslationsController.RuntimeTranslation.isTranslationsEngineSupported()
                 .awaitSettled(ENGINE_CHECK_TIMEOUT_MS)
@@ -98,19 +127,15 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
         } catch (e: Exception) {
             GeckoSettled.Failed(e)
         }
-        when (supported) {
-            is GeckoSettled.Value -> {
-                if (supported.value != true) {
-                    useOnlineFallback()
-                    return@LaunchedEffect
-                }
-            }
-            is GeckoSettled.Failed, GeckoSettled.Timeout -> {
-                useOnlineFallback()
-                return@LaunchedEffect
-            }
+        val available = when (supported) {
+            is GeckoSettled.Value -> supported.value == true
+            is GeckoSettled.Failed, GeckoSettled.Timeout -> false
         }
-
+        if (!available) {
+            loading = false
+            loadError = "On-device translation is not available on this phone. Choose an online service above."
+            return@LaunchedEffect
+        }
         val languages = try {
             TranslationsController.RuntimeTranslation.listSupportedLanguages()
                 .awaitSettled(LANGUAGE_LOAD_TIMEOUT_MS)
@@ -125,21 +150,24 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                     .map { TranslateLanguage(it.code, it.localizedDisplayName ?: it.code) }
                 val tos = languages.value?.toLanguages.orEmpty()
                     .map { TranslateLanguage(it.code, it.localizedDisplayName ?: it.code) }
-                fromLanguages = froms
-                toLanguages = tos
-                loading = false
                 if (froms.isEmpty() || tos.isEmpty()) {
-                    useOnlineFallback()
+                    loading = false
+                    loadError = "Could not load the on-device translation languages. Choose an online service above."
+                } else {
+                    fromLanguages = froms
+                    toLanguages = tos
+                    loading = false
                 }
             }
             is GeckoSettled.Failed, GeckoSettled.Timeout -> {
-                useOnlineFallback()
+                loading = false
+                loadError = "Could not load the on-device translation languages. Check your connection or choose an online service above."
             }
         }
     }
 
     // Pick sensible defaults: the language shown on the page, and the user's preferred target.
-    LaunchedEffect(fromLanguages, toLanguages, tab.translationFrom, tab.translationTo, tab.translationDetected) {
+    LaunchedEffect(providerId, fromLanguages, toLanguages, tab.translationFrom, tab.translationTo, tab.translationDetected) {
         if (fromLanguages.isNotEmpty() && fromLanguages.none { it.code == fromCode }) {
             val wantedFrom = tab.translationFrom.ifBlank { tab.translationDetected }
             fromCode = if (online) {
@@ -164,8 +192,8 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
     fun startTranslation() {
         if (fromCode.isBlank() || toCode.isBlank() || fromCode == toCode) return
         prefs.chooseTranslateTarget(toCode)
+        prefs.chooseTranslateProvider(providerId)
         if (online) {
-            prefs.chooseTranslateProvider(providerId)
             prefs.chooseTranslateMicrosoftKey(msKey)
             prefs.chooseTranslateMicrosoftRegion(msRegion)
             tab.translatePageOnline(fromCode, toCode, providerId, msKey, msRegion)
@@ -188,11 +216,21 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                 Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                ProviderPicker(
+                    selectedId = providerId,
+                    enabled = !tab.translationBusy,
+                    onSelect = {
+                        providerId = it
+                        prefs.chooseTranslateProvider(it)
+                        loadError = ""
+                    },
+                )
+
                 Text(
                     if (online) {
-                        "Online translation. When you tap Translate, the page's visible text is sent to " +
-                            provider.label + " and the translated text is shown on the page. Nothing is " +
-                            "sent before you tap Translate."
+                        "Online translation with " + provider.label + ". When you tap Translate, the " +
+                            "page's visible text is sent to " + provider.label + " and the translated text " +
+                            "is shown on the page. Nothing is sent before you tap Translate."
                     } else {
                         "On-device translation by Firefox (Bergamot). The page text is not sent to Google " +
                             "or another translation service; a missing language model is downloaded once from Mozilla."
@@ -200,6 +238,39 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                if (online && provider.keyOptional) {
+                    OutlinedTextField(
+                        value = msKey,
+                        onValueChange = {
+                            msKey = it
+                            prefs.chooseTranslateMicrosoftKey(it)
+                        },
+                        label = { Text("Microsoft key (optional)") },
+                        singleLine = true,
+                        enabled = !tab.translationBusy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = msRegion,
+                        onValueChange = {
+                            msRegion = it
+                            prefs.chooseTranslateMicrosoftRegion(it)
+                        },
+                        label = { Text("Region (optional)") },
+                        singleLine = true,
+                        enabled = !tab.translationBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "Microsoft works without a key through the same free endpoint as the Edge " +
+                            "browser. If that is unavailable, paste a free Azure Translator key (F0 tier).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 if (tab.translationDetected.isNotBlank()) {
                     Text(
                         "Detected page language: " + languageName(fromLanguages, tab.translationDetected),
@@ -220,50 +291,8 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    TextButton(onClick = { useOnlineFallback() }) { Text("Use online translation") }
                     TextButton(onClick = { loadTry++ }) { Text("Try again") }
                 } else {
-                    if (online) {
-                        ProviderPicker(
-                            selectedId = providerId,
-                            enabled = !tab.translationBusy,
-                            onSelect = {
-                                providerId = it
-                                prefs.chooseTranslateProvider(it)
-                            },
-                        )
-                        if (provider.needsKey) {
-                            OutlinedTextField(
-                                value = msKey,
-                                onValueChange = {
-                                    msKey = it
-                                    prefs.chooseTranslateMicrosoftKey(it)
-                                },
-                                label = { Text("Microsoft Translator key") },
-                                singleLine = true,
-                                enabled = !tab.translationBusy,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = msRegion,
-                                onValueChange = {
-                                    msRegion = it
-                                    prefs.chooseTranslateMicrosoftRegion(it)
-                                },
-                                label = { Text("Region (optional)") },
-                                singleLine = true,
-                                enabled = !tab.translationBusy,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                "Microsoft Translator uses the free F0 tier of Azure AI Translator " +
-                                    "(no charge, 2 million characters a month). Enter its key from the Azure portal.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                     LanguagePicker(
                         label = "From",
                         selectedCode = fromCode,
@@ -326,7 +355,10 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                     }
 
                     Button(
-                        onClick = { startTranslation() },
+                        onClick = {
+                            startTranslation()
+                            onClose()
+                        },
                         enabled = !tab.translationBusy && fromCode.isNotBlank() && toCode.isNotBlank() && fromCode != toCode,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -341,20 +373,168 @@ internal fun TranslateDialog(browser: BrowserController, prefs: AppPrefs, onClos
                             },
                         )
                     }
-                    if (!online) {
-                        TextButton(
-                            onClick = { useOnlineFallback() },
-                            enabled = !tab.translationBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Use online translation (Google, Microsoft, others)")
-                        }
-                    }
                 }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
+}
+
+/**
+ * The compact translate prompt at the top of the page. Like the password-save banner it leaves the
+ * page usable, and has just two buttons: settings (service, languages, options) and translate
+ * (translate the page with the current choices).
+ */
+@Composable
+internal fun TranslatePromptBar(browser: BrowserController, prefs: AppPrefs) {
+    if (!browser.translatePromptOpen) return
+    val tab = browser.current
+    if (tab.isHome || browser.pageError != null) {
+        LaunchedEffect(tab.isHome, browser.pageError) { browser.closeTranslatePrompt() }
+        return
+    }
+    var settingsOpen by remember { mutableStateOf(false) }
+    // Close the prompt after a translation that started from here succeeds, so the page is clear.
+    var sawBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(tab.translationBusy, tab.translationActive, tab.translationError) {
+        if (tab.translationBusy) {
+            sawBusy = true
+        } else if (sawBusy) {
+            sawBusy = false
+            if (tab.translationActive && tab.translationError.isBlank()) browser.closeTranslatePrompt()
+        }
+    }
+    BackHandler(enabled = !settingsOpen) { browser.closeTranslatePrompt() }
+    val cs = MaterialTheme.colorScheme
+    val providerId = validProvider(prefs.translateProvider)
+    val onDevice = providerId == PROVIDER_FIREFOX
+    val wantedTarget = tab.translationTo.ifBlank {
+        prefs.translateTarget.ifBlank { Locale.getDefault().language }
+    }
+    val targetCode = findLanguage(remoteToLanguages, wantedTarget)?.code ?: "en"
+    val targetLabel = languageName(remoteToLanguages, targetCode)
+    val knownFrom = tab.translationFrom.ifBlank { tab.translationDetected }
+    val sourceLabel = if (knownFrom.isBlank()) "Detected" else languageName(remoteFromLanguages, knownFrom)
+    val providerLabel = serviceLabel(providerId)
+
+    fun translateNow() {
+        if (tab.translationBusy) return
+        val to = targetCode
+        if (onDevice) {
+            val from = findLanguage(remoteFromLanguages, knownFrom)?.code ?: knownFrom
+            if (from.isBlank() || from == to) {
+                settingsOpen = true
+                return
+            }
+            prefs.chooseTranslateTarget(to)
+            prefs.chooseTranslateProvider(providerId)
+            tab.translatePage(from, to)
+            return
+        }
+        val from = if (knownFrom.isBlank()) {
+            "auto"
+        } else {
+            findLanguage(remoteFromLanguages, knownFrom)?.code ?: "auto"
+        }
+        if (from != "auto" && from == to) {
+            settingsOpen = true
+            return
+        }
+        prefs.chooseTranslateTarget(to)
+        prefs.chooseTranslateProvider(providerId)
+        tab.translatePageOnline(
+            from,
+            to,
+            providerId,
+            prefs.translateMicrosoftKey,
+            prefs.translateMicrosoftRegion,
+        )
+    }
+
+    Box(Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.TopCenter) {
+        Surface(
+            Modifier.fillMaxWidth().blockPointerLeaks(),
+            shape = RoundedCornerShape(22.dp),
+            color = cs.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            shadowElevation = 10.dp,
+        ) {
+            Row(
+                Modifier.padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppIcon("translate", size = 19.dp, tint = cs.onPrimaryContainer, fallback = "\ud83c\udf10")
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when {
+                            tab.translationBusy -> "Translating page..."
+                            tab.translationActive -> "Translated to " + targetLabel
+                            else -> "Translate this page?"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        providerLabel + " \u00b7 " + sourceLabel + " \u2192 " + targetLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (tab.translationError.isNotBlank()) {
+                        Text(
+                            tab.translationError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).clickable { settingsOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppIcon(
+                        "setting",
+                        size = 20.dp,
+                        tint = cs.onSurfaceVariant,
+                        fallback = "\u2699\ufe0f",
+                        contentDescription = "Translation settings",
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (tab.translationBusy) cs.surfaceVariant else cs.primaryContainer)
+                        .clickable(enabled = !tab.translationBusy) { translateNow() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (tab.translationBusy) {
+                        WorkingSpinner(color = cs.primary, size = 18.dp, strokeWidth = 2.dp)
+                    } else {
+                        AppIcon(
+                            "translate",
+                            size = 20.dp,
+                            tint = cs.onPrimaryContainer,
+                            fallback = "\ud83c\udf10",
+                            contentDescription = "Translate page",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (settingsOpen) TranslateDialog(browser, prefs) { settingsOpen = false }
 }
 
 @Composable
@@ -364,8 +544,9 @@ private fun ProviderPicker(
     onSelect: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val options = OnlineTranslation.providers
-    val selected = OnlineTranslation.provider(selectedId)
+    val options = OnlineTranslation.providers.map { ServiceChoice(it.id, it.label) } +
+        ServiceChoice(PROVIDER_FIREFOX, "On-device (Firefox)")
+    val selected = options.firstOrNull { it.id == selectedId } ?: options.first()
     Box(Modifier.fillMaxWidth()) {
         OutlinedButton(
             onClick = { open = true },

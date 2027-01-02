@@ -354,6 +354,19 @@ class BrowserController(context: Context) {
     var findMissing by mutableStateOf(false)
         private set
 
+    /** True while the top "Translate this page?" prompt is showing over the page. */
+    var translatePromptOpen by mutableStateOf(false)
+        private set
+
+    fun openTranslatePrompt() {
+        if (isHome || pageError != null) return
+        translatePromptOpen = true
+    }
+
+    fun closeTranslatePrompt() {
+        translatePromptOpen = false
+    }
+
     internal var extensionReady = false
     private var extension: WebExtension? = null
     private var attached = false
@@ -645,6 +658,7 @@ class BrowserController(context: Context) {
     private fun attach(tab: BrowserTab) {
         val now = System.currentTimeMillis()
         val old = shown
+        if (old != null && old !== tab) closeTranslatePrompt()
         old?.let {
             notifyTabActive(it, false)
             // With background playback off, a tab stops playing when it is not shown.
@@ -706,6 +720,7 @@ class BrowserController(context: Context) {
      * A page stopped responding, or its process crashed or was ended by Android to free memory.
      * The tab gets a fresh Firefox session and loads its page again. Returns false when this
      * already happened a moment ago (so a page that keeps failing cannot cause a loop).
+     * Recovery is silent: the page simply reloads, without a "not responding" toast.
      */
     internal fun reviveTab(tab: BrowserTab): Boolean {
         val now = System.currentTimeMillis()
@@ -720,7 +735,6 @@ class BrowserController(context: Context) {
         if (visible) {
             attach(tab)
             coverPage(tab)
-            Toast.makeText(appContext, "The page stopped responding and was reloaded", Toast.LENGTH_SHORT).show()
         } else if (tab.id == agentTabId) {
             tab.ensureOpen(extension)
             wire(tab)

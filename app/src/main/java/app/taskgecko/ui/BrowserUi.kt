@@ -189,7 +189,10 @@ fun AppRoot(
         }
     }
 
-    LaunchedEffect(page) { DebugLog.i("UI", "Page: " + page.name) }
+    LaunchedEffect(page) {
+        DebugLog.i("UI", "Page: " + page.name)
+        if (page != Page.BROWSER) browser.closeTranslatePrompt()
+    }
     LaunchedEffect(aiOpen) { DebugLog.i("UI", "AI panel: " + if (aiOpen) "open" else "closed") }
 
     // Back from the store goes to the list of installed extensions, from anywhere else to the browser.

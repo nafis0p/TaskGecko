@@ -10,23 +10,25 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * Fallback translation used when GeckoView's on-device Bergamot engine is not supported or the
- * user chooses an online service. The page's visible text is collected by the content script and
- * translated in small line batches. This sends page text to the chosen service, so it is only
- * used after the user explicitly taps Translate.
+ * Online page translation. The page's visible text is collected by the content script and
+ * translated in small line batches, sending page text only to the service the user picked and
+ * only after the user explicitly taps Translate. Google is the default; Microsoft, MyMemory and
+ * Mozhi work without an API key.
  */
 object OnlineTranslation {
     data class Language(val code: String, val label: String)
 
+    /** Provider id for Firefox Translations on the phone (not a remote service). */
+    const val PROVIDER_ON_DEVICE = "firefox"
+
     /** The online translation services the user can pick in the Translate dialog. */
-    enum class Provider(val id: String, val label: String, val needsKey: Boolean = false) {
+    enum class Provider(val id: String, val label: String, val keyOptional: Boolean = false) {
         GOOGLE("google", "Google Translate"),
-        MICROSOFT("microsoft", "Microsoft Translator", needsKey = true),
+        MICROSOFT("microsoft", "Microsoft Translator", keyOptional = true),
         MYMEMORY("mymemory", "MyMemory"),
         MOZHI("mozhi", "Mozhi (Yandex)"),
     }
@@ -120,7 +122,7 @@ object OnlineTranslation {
             if (base.equals("zh", ignoreCase = true)) return "zh-CN"
             if (fromLanguages.any { it.code.substringBefore('-').equals(base, ignoreCase = true) }) return base
         }
-        return "en"
+        return "Autodetect"
     }
 
     private fun translateGoogle(text: String, from: String, to: String): String {
@@ -128,12 +130,13 @@ object OnlineTranslation {
         val url = "https://translate.googleapis.com/translate_a/single" +
             "?client=gtx&sl=" + enc(from) +
             "&tl=" + enc(to) +
-            "&dt=t&q=" + enc(text)
+            "&dt=t"
+        val body = "q=" + enc(text)
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("User-Agent", "TaskGecko/2.0")
-            .get()
+            .post(body.toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType()))
             .build()
         http.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
@@ -152,38 +155,63 @@ object OnlineTranslation {
         }
     }
 
-    @Volatile
-    private var msEdgeToken: String = ""
-    @Volatile
-    private var msEdgeTokenAt: Long = 0L
-
     /**
-     * The token the Edge browser's own translator uses, which works without an account. Microsoft
-     * has changed this endpoint before, so a user-supplied free Azure key is the stable fallback.
+     * Microsoft's free route, the one the Edge browser uses. Microsoft retired the old token
+     * endpoint (edge.microsoft.com/translate/auth) in 2026, but this direct endpoint still takes
+     * a JSON array of texts without any key or account.
      */
-    private fun edgeMicrosoftToken(): String? {
-        val now = System.currentTimeMillis()
-        if (msEdgeToken.isNotBlank() && now - msEdgeTokenAt < 8 * 60_000L) return msEdgeToken
-        return runCatching {
-            val req = Request.Builder()
-                .url("https://edge.microsoft.com/translate/auth")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
-                .get()
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val token = resp.body?.string().orEmpty().trim()
-                if (token.length < 20) null else {
-                    msEdgeToken = token
-                    msEdgeTokenAt = now
-                    token
-                }
+    private fun translateMicrosoftFree(text: String, from: String, to: String): String {
+        val p = Provider.MICROSOFT
+        val url = StringBuilder("https://edge.microsoft.com/translate/translatetext?to=")
+            .append(enc(msCode(to)))
+        if (from != "auto") url.append("&from=").append(enc(msCode(from)))
+        url.append("&isEnterpriseClient=false")
+        val lines = text.split('\n')
+        val payload = org.json.JSONArray()
+        for (line in lines) payload.put(line)
+        val req = Request.Builder()
+            .url(url.toString())
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+            )
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw TranslationException(
+                    "${p.label} answered HTTP ${resp.code}." +
+                        if (resp.code == 404 || resp.code == 429) " Try again or pick another service." else "",
+                )
             }
-        }.getOrNull()
+            val root = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull()
+                ?: throw TranslationException("Unexpected translation reply from ${p.label}.")
+            if (root.size < lines.size) {
+                throw TranslationException("${p.label} returned an incomplete translation.")
+            }
+            val out = ArrayList<String>(lines.size)
+            for (i in lines.indices) {
+                val item = root[i] as? kotlinx.serialization.json.JsonObject
+                    ?: throw TranslationException("Unexpected translation reply from ${p.label}.")
+                val translations = item["translations"]?.let { runCatching { it.jsonArray }.getOrNull() }
+                val part = translations?.firstOrNull()
+                    ?.let { runCatching { it.jsonObject }.getOrNull() }
+                    ?.get("text")
+                    ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                if (part == null) {
+                    throw TranslationException("Unexpected translation reply from ${p.label}.")
+                }
+                out.add(part)
+            }
+            return out.joinToString("\n")
+        }
     }
 
-    private fun translateMicrosoft(
+    private fun translateMicrosoftAzure(
         text: String,
         from: String,
         to: String,
@@ -191,17 +219,7 @@ object OnlineTranslation {
         region: String,
     ): String {
         val p = Provider.MICROSOFT
-        val trimmedKey = key.trim()
-        val edgeToken = if (trimmedKey.isEmpty()) edgeMicrosoftToken() else null
-        if (trimmedKey.isEmpty() && edgeToken == null) {
-            throw TranslationException(
-                "Microsoft Translator needs a free Azure Translator key here. Enter one in the " +
-                    "Translate dialog to use Microsoft.",
-            )
-        }
-        val base = if (edgeToken != null) "https://api-edge.cognitive.microsofttranslator.com"
-        else "https://api.cognitive.microsofttranslator.com"
-        val url = StringBuilder(base + "/translate?api-version=3.0")
+        val url = StringBuilder("https://api.cognitive.microsofttranslator.com/translate?api-version=3.0")
             .append("&to=").append(enc(msCode(to)))
         if (from != "auto") url.append("&from=").append(enc(msCode(from)))
         val payload = "[{\"Text\":" + org.json.JSONObject.quote(text) + "}]"
@@ -211,13 +229,9 @@ object OnlineTranslation {
             .header("Accept", "application/json")
             .header("User-Agent", "TaskGecko/2.0")
             .post(payload.toRequestBody("application/json".toMediaType()))
-        if (edgeToken != null) {
-            builder.header("Authorization", "Bearer " + edgeToken)
-        } else {
-            builder.header("Ocp-Apim-Subscription-Key", trimmedKey)
-            if (region.isNotBlank()) {
-                builder.header("Ocp-Apim-Subscription-Region", region.trim())
-            }
+        builder.header("Ocp-Apim-Subscription-Key", key)
+        if (region.isNotBlank()) {
+            builder.header("Ocp-Apim-Subscription-Region", region)
         }
         http.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
@@ -241,6 +255,21 @@ object OnlineTranslation {
                 }
             }
             return out.toString()
+        }
+    }
+
+    private fun translateMicrosoft(
+        text: String,
+        from: String,
+        to: String,
+        key: String,
+        region: String,
+    ): String {
+        val trimmedKey = key.trim()
+        return if (trimmedKey.isEmpty()) {
+            translateMicrosoftFree(text, from, to)
+        } else {
+            translateMicrosoftAzure(text, from, to, trimmedKey, region.trim())
         }
     }
 

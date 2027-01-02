@@ -630,12 +630,16 @@
     return { ok: true, active: false };
   }
 
-  // ---------------------------------------------------------------- online translation fallback
-  // Used only when GeckoView's on-device Bergamot engine is not supported: the app collects these
-  // visible text nodes, translates them, and writes the translated lines back in the same order.
+  // ---------------------------------------------------------------- online translation
+  // The app chooses the online service; these helpers collect the visible text nodes, translate
+  // them in small batches, and write the translated lines back in the same order. A second
+  // translation starts from the original text, and restore puts the originals back.
   var translateNodes = null;
 
   function translateCollect() {
+    // Put an earlier translation back first, so a new run reads the original page text and a
+    // later restore still knows what the original text was.
+    if (translateNodes) translateRestore();
     var root = document.body || document.documentElement;
     if (!root || !document.createTreeWalker) return { ok: false, msg: 'No page text found.' };
     var nodes = [];

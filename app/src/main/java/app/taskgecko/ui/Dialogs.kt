@@ -97,6 +97,9 @@ internal fun GlobalDialogs(vm: AgentViewModel, browser: BrowserController, onOpe
     // After a login: keep the password?
     SavePasswordDialog()
 
+    // The top "Translate this page?" prompt with settings and translate buttons.
+    TranslatePromptBar(browser, vm.prefs)
+
     // A page with a login form that has saved logins.
     FillOfferBar(browser)
 

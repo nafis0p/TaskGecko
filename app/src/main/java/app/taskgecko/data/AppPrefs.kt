@@ -502,7 +502,10 @@ class AppPrefs(context: Context) {
         sp.edit().putString("translate_target", code).apply()
     }
 
-    /** Online translation service id (google by default; see OnlineTranslation.Provider). */
+    /**
+     * Translation service id: "google" by default, "microsoft", "mymemory", "mozhi",
+     * or "firefox" for on-device Firefox Translations.
+     */
     var translateProvider by mutableStateOf(sp.getString("translate_provider", "google") ?: "google")
         private set
 
